@@ -26,6 +26,34 @@ def normalize(value) -> str:
     return text.strip()
 
 
+def requirement_values(value) -> list[str]:
+    """Flatten string and structured requirement values."""
+
+    if isinstance(value, str):
+        return [value]
+
+    if isinstance(value, dict):
+        values = []
+        requirement = value.get("requirement", "")
+        if requirement:
+            values.append(str(requirement))
+
+        search_terms = value.get("search_terms", [])
+        values.extend(requirement_values(search_terms))
+        return values
+
+    if isinstance(value, list):
+        values = []
+        for item in value:
+            values.extend(requirement_values(item))
+        return values
+
+    if value is None:
+        return []
+
+    return [str(value)]
+
+
 def requirement_matches(
     requirement: str,
     candidate_text: str
@@ -137,18 +165,12 @@ def rank_candidates(
         )
     )
 
-    alternative_titles = role_requirements.get(
-        "alternative_titles",
-        []
-    )
-
-    if not isinstance(alternative_titles, list):
-        alternative_titles = []
-
     alternative_titles = [
         normalize(title)
-        for title in alternative_titles
-        if title
+        for title in requirement_values(
+            role_requirements.get("alternative_titles", [])
+        )
+        if normalize(title)
     ]
 
     possible_role_titles = [
@@ -156,34 +178,63 @@ def rank_candidates(
         *alternative_titles
     ]
 
-    required_experience = role_requirements.get(
-        "required_experience",
-        []
+    required_experience = requirement_values(
+        role_requirements.get("required_experience", [])
     )
 
-    if not isinstance(required_experience, list):
-        required_experience = []
-
-    project_types = role_requirements.get(
-        "project_types",
-        []
+    must_have = requirement_values(
+        role_requirements.get("must_have", [])
     )
 
-    if not isinstance(project_types, list):
-        project_types = []
+    required_criteria = []
+    seen_criteria = set()
 
-    location = normalize(
+    for criterion in [
+        *required_experience,
+        *must_have
+    ]:
+        criterion_key = normalize(criterion)
+        if criterion_key and criterion_key not in seen_criteria:
+            seen_criteria.add(criterion_key)
+            required_criteria.append(criterion)
+
+    exclusions = requirement_values(
+        role_requirements.get("exclusions", [])
+    )
+
+    project_types = requirement_values(
+        role_requirements.get("project_types", [])
+    )
+
+    raw_location = str(
         role_requirements.get(
             "location",
             ""
         )
     )
 
+    # Preserve city/region components before normalize() removes commas.
     location_parts = [
-        part.strip()
-        for part in location.split(",")
-        if len(part.strip()) > 3
+        normalize(part)
+        for part in raw_location.split(",")
+        if len(normalize(part)) > 2
     ]
+
+    state_aliases = {
+        "alabama": "al", "alaska": "ak", "arizona": "az",
+        "arkansas": "ar", "california": "ca", "colorado": "co",
+        "connecticut": "ct", "florida": "fl", "georgia": "ga",
+        "illinois": "il", "massachusetts": "ma", "michigan": "mi",
+        "new jersey": "nj", "new york": "ny", "north carolina": "nc",
+        "ohio": "oh", "oregon": "or", "pennsylvania": "pa",
+        "texas": "tx", "virginia": "va", "washington": "wa"
+    }
+
+    location_parts.extend(
+        state_aliases[part]
+        for part in list(location_parts)
+        if part in state_aliases
+    )
 
     valid_candidates = []
 
@@ -235,6 +286,13 @@ def rank_candidates(
             + verified_text
         )
 
+        if any(
+            requirement_matches(exclusion, candidate_text)
+            for exclusion in exclusions
+            if str(exclusion).strip()
+        ):
+            continue
+
         role_score = 0
 
         if any(
@@ -253,7 +311,7 @@ def rank_candidates(
 
         matched_experience = [
             requirement
-            for requirement in required_experience
+            for requirement in required_criteria
             if requirement_matches(
                 requirement,
                 verified_text
@@ -262,11 +320,11 @@ def rank_candidates(
 
         experience_score = 0
 
-        if required_experience:
+        if required_criteria:
             experience_score = round(
                 35
                 * len(matched_experience)
-                / len(required_experience)
+                / len(required_criteria)
             )
 
         matched_projects = [
@@ -290,8 +348,8 @@ def rank_candidates(
         location_score = 0
 
         if any(
-            part in candidate_location
-            or part in verified_text
+            re.search(rf"\b{re.escape(part)}\b", candidate_location)
+            or re.search(rf"\b{re.escape(part)}\b", verified_text)
             for part in location_parts
         ):
             location_score = 10
@@ -326,7 +384,7 @@ def rank_candidates(
 
         candidate["match_score"] = total_score
 
-        candidate["score_breakdown"] = {
+        candidate["score_explanation"] = {
             "role_match": role_score,
             "required_experience": experience_score,
             "project_type": project_score,

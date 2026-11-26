@@ -222,3 +222,4 @@ __marimo__/
 .venv/
 _pycache_/
 
+.DS_Store
