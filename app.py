@@ -8,6 +8,7 @@ from services.search_service import search_public_web
 from services.candidate_service import extract_candidates
 from services.ranking_service import rank_candidates
 from services.document_service import (
+    MAX_FILE_BYTES,
     SUPPORTED_EXTENSIONS,
     DocumentError,
     build_role_description,
@@ -354,7 +355,8 @@ uploaded_file = st.file_uploader(
     type=SUPPORTED_EXTENSIONS,
     help=(
         "A job description, client requisition, or project brief. "
-        "Text you type above is used too, and takes priority."
+        "Text you type above is used too, and takes priority. "
+        f"Max {MAX_FILE_BYTES // (1024 * 1024)} MB."
     )
 )
 
