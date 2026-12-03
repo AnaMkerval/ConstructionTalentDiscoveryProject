@@ -7,6 +7,12 @@ from services.gemini_service import (
 from services.search_service import search_public_web
 from services.candidate_service import extract_candidates
 from services.ranking_service import rank_candidates
+from services.document_service import (
+    SUPPORTED_EXTENSIONS,
+    DocumentError,
+    build_role_description,
+    extract_document_text
+)
 
 
 st.set_page_config(
@@ -21,6 +27,10 @@ if "candidates" not in st.session_state:
 
 if "feedback" not in st.session_state:
     st.session_state.feedback = {}
+
+if "document" not in st.session_state:
+    # {"file_id", "name", "method", "page_count", "truncated"}
+    st.session_state.document = None
 
 
 def candidate_key(candidate, index):
@@ -339,9 +349,92 @@ role_description = st.text_area(
     height=150
 )
 
+uploaded_file = st.file_uploader(
+    "Or upload a job description: PDF or Word .docx (optional)",
+    type=SUPPORTED_EXTENSIONS,
+    help=(
+        "A job description, client requisition, or project brief. "
+        "Text you type above is used too, and takes priority."
+    )
+)
+
+if uploaded_file is None:
+    st.session_state.document = None
+    st.session_state.pop("document_text", None)
+
+elif (
+    st.session_state.document is None
+    or st.session_state.document["file_id"] != uploaded_file.file_id
+):
+    try:
+        with st.spinner("Reading document..."):
+            extracted = extract_document_text(
+                uploaded_file.getvalue(),
+                uploaded_file.name
+            )
+
+        st.session_state.document = {
+            "file_id": uploaded_file.file_id,
+            "name": uploaded_file.name,
+            "method": extracted["method"],
+            "page_count": extracted["page_count"],
+            "truncated": extracted["truncated"]
+        }
+        st.session_state.document_text = extracted["text"]
+
+    except DocumentError as error:
+        st.session_state.document = None
+        st.session_state.pop("document_text", None)
+        st.error(str(error))
+
+    except Exception:
+        st.session_state.document = None
+        st.session_state.pop("document_text", None)
+        st.error(
+            "Something went wrong while reading this document. "
+            "Try again, or paste the text above instead."
+        )
+
+document = st.session_state.document
+
+if document:
+    read_with = {
+        "gemini": "scanned PDF, read with Gemini",
+        "docx": "Word document"
+    }.get(document["method"], "text extracted")
+
+    pages = (
+        f"{document['page_count']} page(s), "
+        if document["page_count"]
+        else ""
+    )
+
+    st.caption(
+        f"📄 {document['name']}: {pages}{read_with}."
+    )
+
+    if document["truncated"]:
+        st.warning(
+            "This document is long, so only the first part will be used. "
+            "Trim the text below if important details are missing."
+        )
+
+    with st.expander(
+        "Review text from document",
+        expanded=False
+    ):
+        st.text_area(
+            "Text used for the search (edit to remove anything irrelevant)",
+            key="document_text",
+            height=250
+        )
+
 location = st.text_input(
     "Location",
-    placeholder="Example: San Diego, California"
+    placeholder="Example: San Diego, California",
+    help=(
+        "Optional when you upload a document that states the job location."
+    )
 )
 
 if st.button(
@@ -349,12 +442,25 @@ if st.button(
     type="primary"
 ):
 
-    if not role_description.strip():
+    document_text = (
+        st.session_state.get("document_text", "")
+        if document
+        else ""
+    )
+
+    search_description = build_role_description(
+        role_description,
+        document_text,
+        document["name"] if document else ""
+    )
+
+    if not search_description.strip():
         st.warning(
-            "Please describe the role requirements first."
+            "Please describe the role requirements "
+            "or upload a job description document."
         )
 
-    elif not location.strip():
+    elif not location.strip() and not document_text.strip():
         st.warning(
             "Please enter a location."
         )
@@ -368,9 +474,22 @@ if st.button(
             ):
 
                 role_requirements = analyze_role(
-                    role_description,
+                    search_description,
                     location
                 )
+
+                if not location.strip():
+                    found_location = role_requirements.get(
+                        "location",
+                        ""
+                    )
+
+                    st.info(
+                        f"Location from document: {found_location}"
+                        if found_location
+                        else "No location found in the document, "
+                        "so the search is not limited by location."
+                    )
 
                 search_queries = generate_search_queries(
                     role_requirements
