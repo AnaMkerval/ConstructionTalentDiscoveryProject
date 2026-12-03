@@ -453,7 +453,9 @@ Rules:
 11. Add search terms that could help find real people and project evidence.
 12. Add exclusions for clearly unrelated roles.
 13. Return an empty list when information is missing.
-14. Return JSON only.
+14. If the Location above is blank, set location to the job site,
+    city, or region stated in the role description, or "" if none.
+15. Return JSON only.
 """
 
     response = client.models.generate_content(
@@ -478,7 +480,14 @@ Rules:
             "Gemini returned JSON that is not an object."
         )
 
-    result["location"] = location
+    # A typed location wins. Otherwise keep the one Gemini found in the
+    # role description (for example, from an uploaded job PDF).
+    if location.strip():
+        result["location"] = location.strip()
+    else:
+        result["location"] = str(
+            result.get("location") or ""
+        ).strip()
 
     for field_name in LIST_FIELDS:
 
