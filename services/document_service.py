@@ -35,6 +35,7 @@ from services.gemini_service import MODEL_NAME
 load_dotenv()
 
 
+# Keep in sync with server.maxUploadSize in .streamlit/config.toml.
 MAX_FILE_BYTES = 10 * 1024 * 1024
 
 SUPPORTED_EXTENSIONS = ["pdf", "docx"]

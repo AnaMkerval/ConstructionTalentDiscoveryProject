@@ -1,0 +1,33 @@
+# Theme colors follow Bright Sky Recruiting's brand palette:
+#   navy   #1B1464   sky   #29AAE3   orange  #FF7D2D
+
+[server]
+# Max upload size in MB for st.file_uploader (Streamlit's default is 200).
+# Keep in sync with MAX_FILE_BYTES in services/document_service.py.
+maxUploadSize = 10
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#1B1464"
+backgroundColor = "#FBFAF7"
+secondaryBackgroundColor = "#F1F4F9"
+textColor = "#14123A"
+linkColor = "#1C8FC4"
+linkUnderline = false
+borderColor = "#E3E6EE"
+showWidgetBorder = true
+baseRadius = "12px"
+buttonRadius = "999px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap, sans-serif"
+headingFont = "Plus Jakarta Sans:https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&display=swap, sans-serif"
+headingFontWeights = [800, 700, 700, 600, 600, 600]
+blueColor = "#29AAE3"
+orangeColor = "#FF7D2D"
+orangeBackgroundColor = "#FFF1E7"
+orangeTextColor = "#B4501A"
+blueBackgroundColor = "#E8F6FC"
+blueTextColor = "#1C76A3"
+metricValueFontWeight = 800

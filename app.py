@@ -1,3 +1,5 @@
+from html import escape
+
 import streamlit as st
 
 from services.gemini_service import (
@@ -8,6 +10,7 @@ from services.search_service import search_public_web
 from services.candidate_service import extract_candidates
 from services.ranking_service import rank_candidates
 from services.document_service import (
+    MAX_FILE_BYTES,
     SUPPORTED_EXTENSIONS,
     DocumentError,
     build_role_description,
@@ -15,11 +18,168 @@ from services.document_service import (
 )
 
 
+BRIGHT_SKY_SITE = "https://www.brightskyrecruiting.com"
+BRIGHT_SKY_LINKEDIN = "https://www.linkedin.com/company/bright-sky-recruiting/"
+
+# Credited in the footer. Edit names here.
+TEAM = [
+    {"name": "AnaMkerval", "github": "AnaMkerval", "role": "Role analysis, search strategy and ranking"},
+    {"name": "Zzznrz", "github": "Zzznrz", "role": "Candidate search pipeline"},
+    {"name": "Jake Recharte", "github": "jakerecharte", "role": "Front-end design and build"},
+]
+
+SCORE_PARTS = [
+    ("role_match", "Role match", 25),
+    ("required_experience", "Required experience", 35),
+    ("project_type", "Project type", 20),
+    ("location", "Location", 10),
+    ("public_evidence", "Public evidence", 10),
+]
+
+
 st.set_page_config(
-    page_title="Bright Sky Recruiting",
-    page_icon="🏗️",
+    page_title="Construction Talent Discovery",
+    page_icon=":material/construction:",
     layout="wide"
 )
+
+
+STYLES = """
+<style>
+:root {
+    --bs-navy: #1B1464;
+    --bs-sky: #29AAE3;
+    --bs-sky-deep: #1C8FC4;
+    --bs-orange: #FF7D2D;
+    --bs-ink: #14123A;
+    --bs-muted: #5B5F7A;
+    --bs-line: #E3E6EE;
+    --bs-paper: #FBFAF7;
+    --bs-display: "Plus Jakarta Sans", "Inter", sans-serif;
+}
+
+/* Page frame */
+header[data-testid="stHeader"] { background: transparent; }
+.block-container { max-width: 1120px; padding-top: 1.25rem; padding-bottom: 0; }
+[data-testid="stAppViewContainer"] {
+    background:
+        radial-gradient(900px 420px at 85% -120px, rgba(41,170,227,.16), transparent 70%),
+        radial-gradient(700px 360px at -10% 80px, rgba(255,125,45,.08), transparent 70%),
+        var(--bs-paper);
+}
+
+/* Small shared pieces */
+.bs-eyebrow {
+    font-size: .74rem; font-weight: 700; letter-spacing: .14em;
+    text-transform: uppercase; color: var(--bs-orange); margin-bottom: .6rem;
+}
+.bs-pill {
+    display: inline-flex; align-items: center; gap: .35rem;
+    padding: .2rem .65rem; border-radius: 999px;
+    font-size: .74rem; font-weight: 600; letter-spacing: .02em;
+    background: #EEF0F7; color: var(--bs-navy); white-space: nowrap;
+}
+.bs-pill.sky { background: #E8F6FC; color: #1C76A3; }
+.bs-pill.orange { background: #FFF1E7; color: #B4501A; }
+.bs-muted { color: var(--bs-muted); }
+
+/* Nav */
+.bs-nav { display: flex; align-items: center; gap: .75rem; min-height: 44px; }
+.bs-nav .bs-word { font-family: var(--bs-display); font-weight: 800; font-size: 1.05rem; color: var(--bs-navy); letter-spacing: -.01em; }
+.bs-nav .bs-word span { color: var(--bs-sky-deep); }
+.st-key-nav_saved { display: flex; flex-direction: row; justify-content: flex-end; }
+
+/* Hero */
+.bs-hero { padding: 3.5rem 0 2.5rem; }
+.bs-hero h1 {
+    font-family: var(--bs-display); font-weight: 800; color: var(--bs-navy);
+    font-size: clamp(2.4rem, 5.2vw, 4rem); line-height: 1.04; letter-spacing: -.03em;
+    margin: 0 0 1.1rem; padding: 0; max-width: 15ch;
+}
+.bs-hero h1 em { font-style: normal; color: var(--bs-sky); }
+.bs-hero p.lede { font-size: 1.15rem; line-height: 1.55; color: var(--bs-muted); max-width: 46rem; margin: 0; }
+
+/* Search panel */
+.st-key-search_panel {
+    background: #fff; border: 1px solid var(--bs-line); border-radius: 20px;
+    padding: 1.75rem 1.75rem 1.5rem;
+    box-shadow: 0 1px 2px rgba(27,20,100,.04), 0 12px 32px -12px rgba(27,20,100,.12);
+}
+.st-key-search_panel h3 { font-family: var(--bs-display); color: var(--bs-navy); letter-spacing: -.02em; padding-top: 0; }
+.st-key-find_button button { padding: .6rem 1.6rem; font-weight: 600; }
+.st-key-find_button button:hover { background: var(--bs-sky-deep); border-color: var(--bs-sky-deep); color: #fff; }
+
+/* Results */
+.bs-results-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; margin: 3rem 0 .25rem; flex-wrap: wrap; }
+.bs-results-head h2 { font-family: var(--bs-display); font-weight: 800; color: var(--bs-navy); letter-spacing: -.025em; margin: 0; padding: 0; }
+
+div[class*="st-key-cand_"] {
+    background: #fff; border: 1px solid var(--bs-line); border-radius: 18px;
+    padding: 1.4rem 1.5rem 1.1rem; transition: box-shadow .15s ease, border-color .15s ease;
+}
+div[class*="st-key-cand_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30px -14px rgba(27,20,100,.18); }
+
+.bs-cand-head { display: flex; gap: 1.25rem; align-items: flex-start; justify-content: space-between; }
+.bs-cand-head h3 { font-family: var(--bs-display); font-weight: 800; font-size: 1.4rem; color: var(--bs-navy); margin: 0 0 .2rem; padding: 0; letter-spacing: -.02em; }
+.bs-cand-head .bs-identity { color: var(--bs-ink); margin: 0 0 .55rem; }
+.bs-tags { display: flex; gap: .4rem; flex-wrap: wrap; }
+.bs-score { text-align: center; min-width: 88px; }
+.bs-score b { display: block; font-family: var(--bs-display); font-size: 2.3rem; font-weight: 800; line-height: 1; letter-spacing: -.04em; }
+.bs-score span { font-size: .68rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--bs-muted); }
+.bs-score.high b { color: var(--bs-sky-deep); }
+.bs-score.mid b { color: var(--bs-orange); }
+.bs-score.low b { color: #8A8FA8; }
+
+.bs-summary { margin: 1rem 0 .25rem; line-height: 1.6; color: var(--bs-ink); }
+
+.bs-bars { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .9rem; margin: .5rem 0 .4rem; }
+.bs-bar label { display: flex; justify-content: space-between; font-size: .72rem; font-weight: 600; color: var(--bs-muted); margin-bottom: .3rem; gap: .25rem; }
+.bs-bar label b { color: var(--bs-navy); }
+.bs-bar .track { height: 6px; border-radius: 999px; background: #EEF0F7; overflow: hidden; }
+.bs-bar .fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--bs-sky), var(--bs-navy)); }
+
+.bs-item { padding: .7rem 0; border-bottom: 1px solid #F0F1F6; }
+.bs-item:last-child { border-bottom: 0; }
+.bs-item b { color: var(--bs-navy); }
+.bs-item p { margin: .2rem 0 0 1.3rem; color: var(--bs-muted); font-size: .92rem; line-height: 1.5; }
+.bs-item a { font-size: .82rem; font-weight: 600; word-break: break-all; color: var(--bs-sky-deep); text-decoration: none; }
+.bs-item a:hover { color: var(--bs-navy); text-decoration: underline; }
+.bs-mark { display: inline-block; width: 1.3rem; font-weight: 800; }
+.bs-mark.fact { color: var(--bs-sky-deep); }
+.bs-mark.infer { color: var(--bs-orange); }
+.bs-mark.unknown { color: #8A8FA8; }
+
+/* Footer: full-bleed navy band */
+.bs-footer {
+    margin: 5rem calc(50% - 50vw) 0; padding: 3.5rem calc(50vw - 50%) 2rem;
+    background: var(--bs-navy); color: #C9CBE6;
+}
+.bs-footer-grid { display: grid; grid-template-columns: 1.4fr 1fr 1.4fr; gap: 2.5rem; max-width: 1120px; margin: 0 auto; }
+.bs-footer .bs-word { font-family: var(--bs-display); font-weight: 800; font-size: 1.2rem; color: #fff; letter-spacing: -.01em; }
+.bs-footer .bs-word span { color: var(--bs-sky); }
+.bs-footer h4 { color: #fff; font-family: var(--bs-display); font-size: .78rem; letter-spacing: .14em; text-transform: uppercase; margin: 0 0 .9rem; padding: 0; }
+.bs-footer p { margin: .9rem 0 0; line-height: 1.55; font-size: .92rem; }
+.bs-footer a { color: #fff; text-decoration: none; }
+.bs-footer a:hover { color: var(--bs-sky); }
+.bs-footer ul { list-style: none; margin: 0; padding: 0; }
+.bs-footer li { margin: 0 0 .6rem; font-size: .92rem; }
+.bs-footer li small { display: block; color: #9EA2CC; font-size: .8rem; }
+.bs-credit {
+    max-width: 1120px; margin: 2.75rem auto 0; padding-top: 1.25rem;
+    border-top: 1px solid rgba(255,255,255,.14);
+    display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; font-size: .85rem;
+}
+.bs-credit strong { color: #fff; }
+.bs-credit .dot { color: var(--bs-orange); }
+
+@media (max-width: 760px) {
+    .bs-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bs-footer-grid { grid-template-columns: 1fr; }
+}
+</style>
+"""
+
+st.html(STYLES)
 
 
 if "candidates" not in st.session_state:
@@ -41,505 +201,468 @@ def candidate_key(candidate, index):
     )
 
 
+def safe_url(url):
+    """Only let http(s) links from scraped data into an href."""
+    url = str(url or "").strip()
+    if url.lower().startswith(("http://", "https://")):
+        return escape(url, quote=True)
+    return ""
+
+
+def source_link(url, label):
+    href = safe_url(url)
+    if not href:
+        return ""
+    return (
+        f'<a href="{href}" target="_blank" rel="noopener noreferrer">'
+        f"{escape(str(label))} ↗</a>"
+    )
+
+
+def score_class(score):
+    if score >= 70:
+        return "high"
+    if score >= 45:
+        return "mid"
+    return "low"
+
+
+def render_items(items, mark_class, mark, title_field="", body_field="", link_label=""):
+    """Render a list of evidence items. Every value is escaped: it comes from the web."""
+    rows = []
+    for item in items:
+        if isinstance(item, dict):
+            title = item.get(title_field, "")
+            body = item.get(body_field, "") if body_field else ""
+            link = source_link(item.get("source_url", ""), link_label) if link_label else ""
+        else:
+            title, body, link = item, "", ""
+        rows.append(
+            '<div class="bs-item">'
+            f'<span class="bs-mark {mark_class}">{mark}</span>'
+            f"<b>{escape(str(title))}</b>"
+            + (f"<p>{escape(str(body))}</p>" if body else "")
+            + (f"<p>{link}</p>" if link else "")
+            + "</div>"
+        )
+    st.html("".join(rows))
+
+
 def render_candidate(candidate, index, show_buttons=True):
 
-    name = candidate.get(
-        "name",
-        "Unnamed candidate"
-    )
+    name = candidate.get("name", "Unnamed candidate")
+    score = candidate.get("match_score", 0) or 0
+    feedback_key = candidate_key(candidate, index)
+    current_feedback = st.session_state.feedback.get(feedback_key)
+    sources = candidate.get("sources", []) or []
 
-    score = candidate.get(
-        "match_score",
-        0
-    )
+    with st.container(key=f"cand_{index}_{'list' if show_buttons else 'saved'}"):
 
-    feedback_key = candidate_key(
-        candidate,
-        index
-    )
-
-    current_feedback = st.session_state.feedback.get(
-        feedback_key
-    )
-
-    with st.container(border=True):
-
-        st.subheader(name)
-
-        score_column, identity_column = st.columns(
-            [1, 3]
-        )
-
-        with score_column:
-            st.metric(
-                "Match score",
-                f"{score}/100"
-            )
-
-        with identity_column:
-            st.write(
-                candidate.get(
-                    "professional_identity",
-                    "Construction professional"
-                )
-            )
-
-            if candidate.get("location"):
-                st.caption(
-                    f"Location: {candidate['location']}"
-                )
-
+        tags = []
+        if candidate.get("location"):
+            tags.append(f'<span class="bs-pill">📍 {escape(str(candidate["location"]))}</span>')
+        tags.append(f'<span class="bs-pill">{len(sources)} source{"s" if len(sources) != 1 else ""}</span>')
         if current_feedback:
-            st.caption(
-                f"Recruiter decision: {current_feedback}"
-            )
+            tone = "orange" if current_feedback == "Not relevant" else "sky"
+            tags.append(f'<span class="bs-pill {tone}">{escape(current_feedback)}</span>')
 
-        st.markdown("#### Summary")
+        identity = candidate.get("professional_identity", "Construction professional")
+        summary = candidate.get("match_summary", "No summary available.")
 
-        st.write(
-            candidate.get(
-                "match_summary",
-                "No summary available."
-            )
+        st.html(
+            f"""
+            <div class="bs-cand-head">
+              <div>
+                <h3>{escape(str(name))}</h3>
+                <p class="bs-identity">{escape(str(identity))}</p>
+                <div class="bs-tags">{''.join(tags)}</div>
+              </div>
+              <div class="bs-score {score_class(score)}">
+                <b>{escape(str(score))}</b><span>Match / 100</span>
+              </div>
+            </div>
+            <p class="bs-summary">{escape(str(summary))}</p>
+            """
         )
 
-        score_explanation = candidate.get(
-            "score_explanation",
-            {}
-        )
-
+        score_explanation = candidate.get("score_explanation", {}) or {}
         if score_explanation:
-            st.markdown("#### Score explanation")
-
-            st.write(
-                f"Role match: "
-                f"{score_explanation.get('role_match', 0)}/25"
-            )
-
-            st.write(
-                f"Required experience: "
-                f"{score_explanation.get('required_experience', 0)}/35"
-            )
-
-            st.write(
-                f"Project type: "
-                f"{score_explanation.get('project_type', 0)}/20"
-            )
-
-            st.write(
-                f"Location: "
-                f"{score_explanation.get('location', 0)}/10"
-            )
-
-            st.write(
-                f"Public evidence: "
-                f"{score_explanation.get('public_evidence', 0)}/10"
-            )
-
-        verified_facts = candidate.get(
-            "verified_facts",
-            []
-        )
-
-        if verified_facts:
-            st.markdown("#### Verified facts")
-
-            for fact in verified_facts:
-                st.markdown(
-                    f"✓ **{fact.get('claim', '')}**"
+            bars = []
+            for field, label, maximum in SCORE_PARTS:
+                value = score_explanation.get(field, 0) or 0
+                pct = max(0, min(100, round(100 * value / maximum)))
+                bars.append(
+                    f'<div class="bs-bar"><label>{label}<b>{escape(str(value))}/{maximum}</b></label>'
+                    f'<div class="track"><div class="fill" style="width:{pct}%"></div></div></div>'
                 )
+            st.html(f'<div class="bs-bars">{"".join(bars)}</div>')
 
-                st.write(
-                    fact.get("evidence", "")
-                )
+        verified_facts = candidate.get("verified_facts", []) or []
+        inferences = candidate.get("reasonable_inferences", []) or []
+        unknowns = candidate.get("unknowns", []) or []
+        match_reasons = candidate.get("match_reasons", []) or []
+        concerns = candidate.get("concerns", []) or []
 
-                source_url = fact.get(
-                    "source_url",
-                    ""
-                )
+        with st.expander("Evidence and sources", icon=":material/fact_check:"):
+            facts_tab, inferences_tab, unknowns_tab, reasons_tab, sources_tab = st.tabs([
+                f"Verified facts ({len(verified_facts)})",
+                f"Inferences ({len(inferences)})",
+                f"Unknowns ({len(unknowns)})",
+                "Why it matches",
+                f"Sources ({len(sources)})",
+            ])
+            with facts_tab:
+                if verified_facts:
+                    render_items(verified_facts, "fact", "✓", "claim", "evidence", "Open evidence source")
+                else:
+                    st.caption("No verified facts found.")
+            with inferences_tab:
+                if inferences:
+                    render_items(inferences, "infer", "~", "claim", "reasoning", "Open source")
+                else:
+                    st.caption("No inferences.")
+            with unknowns_tab:
+                if unknowns:
+                    render_items(unknowns, "unknown", "?")
+                else:
+                    st.caption("Nothing flagged as unknown.")
+            with reasons_tab:
+                if match_reasons:
+                    render_items(match_reasons, "fact", "•")
+                else:
+                    st.caption("No match reasons given.")
+            with sources_tab:
+                links = [source_link(url, url) for url in sources]
+                links = [f'<div class="bs-item">{link}</div>' for link in links if link]
+                if links:
+                    st.html("".join(links))
+                else:
+                    st.caption("No sources listed.")
 
-                if source_url:
-                    st.markdown(
-                        f"[Open evidence source]({source_url})"
-                    )
-
-        inferences = candidate.get(
-            "reasonable_inferences",
-            []
-        )
-
-        if inferences:
-            st.markdown("#### Reasonable inferences")
-
-            for inference in inferences:
-                st.markdown(
-                    f"~ **{inference.get('claim', '')}**"
-                )
-
-                st.write(
-                    inference.get("reasoning", "")
-                )
-
-                source_url = inference.get(
-                    "source_url",
-                    ""
-                )
-
-                if source_url:
-                    st.markdown(
-                        f"[Open source]({source_url})"
-                    )
-
-        unknowns = candidate.get(
-            "unknowns",
-            []
-        )
-
-        if unknowns:
-            st.markdown("#### Still unknown")
-
-            for unknown in unknowns:
-                st.write(f"? {unknown}")
-
-        match_reasons = candidate.get(
-            "match_reasons",
-            []
-        )
-
-        if match_reasons:
-            st.markdown("#### Why this candidate may match")
-
-            for reason in match_reasons:
-                st.write(f"• {reason}")
-
-        concerns = candidate.get(
-            "concerns",
-            []
-        )
-
-        if concerns:
-            st.markdown("#### Recruiter should verify")
-
-            for concern in concerns:
-                st.warning(concern)
-
-        sources = candidate.get(
-            "sources",
-            []
-        )
-
-        if sources:
-            st.markdown("#### Sources")
-
-            for source in sources:
-                st.markdown(
-                    f"[Open original source]({source})"
-                )
+        for concern in concerns:
+            st.warning(f"**Verify:** {concern}", icon=":material/report:")
 
         if show_buttons:
-            st.divider()
-
-            button_one, button_two, button_three = st.columns(3)
-
-            with button_one:
-                if st.button(
-                    "Save candidate",
-                    key=f"save_{feedback_key}"
-                ):
-                    st.session_state.feedback[
-                        feedback_key
-                    ] = "Saved"
-
-                    st.rerun()
-
-            with button_two:
-                if st.button(
-                    "Relevant",
-                    key=f"relevant_{feedback_key}"
-                ):
-                    st.session_state.feedback[
-                        feedback_key
-                    ] = "Relevant"
-
-                    st.rerun()
-
-            with button_three:
-                if st.button(
-                    "Not relevant",
-                    key=f"irrelevant_{feedback_key}"
-                ):
-                    st.session_state.feedback[
-                        feedback_key
-                    ] = "Not relevant"
-
-                    st.rerun()
+            choices = [
+                ("Saved", "Save", ":material/bookmark:", "save"),
+                ("Relevant", "Relevant", ":material/thumb_up:", "relevant"),
+                ("Not relevant", "Not relevant", ":material/thumb_down:", "irrelevant"),
+            ]
+            columns = st.columns([1, 1, 1, 2])
+            for column, (value, label, icon, prefix) in zip(columns, choices):
+                with column:
+                    if st.button(
+                        label,
+                        key=f"{prefix}_{feedback_key}",
+                        icon=icon,
+                        type="primary" if current_feedback == value else "secondary",
+                        width="stretch"
+                    ):
+                        st.session_state.feedback[feedback_key] = value
+                        st.rerun()
 
 
-@st.dialog("Saved candidates")
+@st.dialog("Saved candidates", width="large")
 def show_saved_candidates():
 
-    saved_candidates = []
-
-    for index, candidate in enumerate(
-        st.session_state.candidates
-    ):
-        feedback_key = candidate_key(
-            candidate,
-            index
-        )
-
-        if st.session_state.feedback.get(
-            feedback_key
-        ) == "Saved":
-            saved_candidates.append(
-                (index, candidate)
-            )
+    saved_candidates = [
+        (index, candidate)
+        for index, candidate in enumerate(st.session_state.candidates)
+        if st.session_state.feedback.get(candidate_key(candidate, index)) == "Saved"
+    ]
 
     if not saved_candidates:
-        st.info(
-            "You have not saved any candidates yet."
-        )
+        st.info("You have not saved any candidates yet.")
         return
 
     for index, candidate in saved_candidates:
-        render_candidate(
-            candidate,
-            index,
-            show_buttons=False
-        )
+        render_candidate(candidate, index, show_buttons=False)
 
 
-st.title("🏗️ Bright Sky Recruiting")
+def render_footer():
+    team_items = "".join(
+        f'<li><a href="https://github.com/{escape(member["github"])}" target="_blank" '
+        f'rel="noopener noreferrer">{escape(member["name"])}</a>'
+        f'<small>{escape(member["role"])}</small></li>'
+        for member in TEAM
+    )
 
-st.subheader(
-    "Construction Talent Discovery"
-)
+    st.html(
+        f"""
+        <footer class="bs-footer">
+          <div class="bs-footer-grid">
+            <div>
+              <div class="bs-word">Construction <span>Talent Discovery</span></div>
+              <p>Helps recruiters find construction professionals by the projects
+                 they have built, not only the titles they hold.</p>
+            </div>
+            <div>
+              <h4>Bright Sky Recruiting</h4>
+              <ul>
+                <li><a href="{BRIGHT_SKY_SITE}" target="_blank" rel="noopener noreferrer">brightskyrecruiting.com ↗</a></li>
+                <li><a href="{BRIGHT_SKY_LINKEDIN}" target="_blank" rel="noopener noreferrer">LinkedIn ↗</a></li>
+                <li><a href="tel:+18583650463">858-365-0463</a></li>
+              </ul>
+            </div>
+            <div>
+              <h4>Team</h4>
+              <ul>{team_items}</ul>
+            </div>
+          </div>
+          <div class="bs-credit">
+            <span>Created for <strong>Bright Sky Recruiting</strong> by <strong>SDSU AI Club Team</strong></span>
+            <span>A research assistant, not a decision maker <span class="dot">●</span> verify every result</span>
+          </div>
+        </footer>
+        """
+    )
 
-st.write(
-    "Find construction candidates by searching beyond exact "
-    "job titles and reviewing publicly available project experience."
-)
+
+# ---------------------------------------------------------------- Nav
 
 saved_count = sum(
-    1
-    for feedback in st.session_state.feedback.values()
-    if feedback == "Saved"
+    1 for feedback in st.session_state.feedback.values() if feedback == "Saved"
 )
 
-if st.button(
-    f"Saved candidates ({saved_count})",
-    type="secondary"
-):
-    show_saved_candidates()
+nav_left, nav_right = st.columns([3, 1], vertical_alignment="center")
 
-st.divider()
-
-st.header(
-    "Describe the candidate you are looking for"
-)
-
-role_description = st.text_area(
-    "Role requirements",
-    placeholder=(
-        "Example: I need a commercial construction "
-        "superintendent in Southern California with "
-        "healthcare project experience and subcontractor "
-        "coordination experience."
-    ),
-    height=150
-)
-
-uploaded_file = st.file_uploader(
-    "Or upload a job description: PDF or Word .docx (optional)",
-    type=SUPPORTED_EXTENSIONS,
-    help=(
-        "A job description, client requisition, or project brief. "
-        "Text you type above is used too, and takes priority."
+with nav_left:
+    st.html(
+        f"""
+        <div class="bs-nav">
+          <div class="bs-word">Construction <span>Talent Discovery</span></div>
+        </div>
+        """
     )
+
+with nav_right:
+    with st.container(key="nav_saved"):
+        if st.button(
+            f"Saved ({saved_count})",
+            icon=":material/bookmarks:",
+            type="secondary"
+        ):
+            show_saved_candidates()
+
+
+# ---------------------------------------------------------------- Hero
+
+st.html(
+    """
+    <section class="bs-hero">
+      <div class="bs-eyebrow">Architecture · Engineering · Construction</div>
+      <h1>Find the builders behind the <em>projects.</em></h1>
+      <p class="lede">Describe a role or drop in a job description. We search public sources for
+         people with real project experience, beyond exact job titles, and show the
+         evidence behind every match.</p>
+    </section>
+    """
 )
 
-if uploaded_file is None:
-    st.session_state.document = None
-    st.session_state.pop("document_text", None)
 
-elif (
-    st.session_state.document is None
-    or st.session_state.document["file_id"] != uploaded_file.file_id
-):
-    try:
-        with st.spinner("Reading document..."):
-            extracted = extract_document_text(
-                uploaded_file.getvalue(),
-                uploaded_file.name
+# ---------------------------------------------------------------- Search
+
+with st.container(key="search_panel"):
+
+    st.html('<div class="bs-eyebrow">New search</div>')
+    st.subheader("Who are you looking for?")
+
+    role_column, side_column = st.columns([3, 2], gap="large")
+
+    with role_column:
+        role_description = st.text_area(
+            "Role requirements",
+            placeholder=(
+                "Example: I need a commercial construction "
+                "superintendent in Southern California with "
+                "healthcare project experience and subcontractor "
+                "coordination experience."
+            ),
+            height=200
+        )
+
+    with side_column:
+        uploaded_file = st.file_uploader(
+            "Job description (optional)",
+            type=SUPPORTED_EXTENSIONS,
+            help=(
+                "A job description, client requisition, or project brief, "
+                "as PDF or Word .docx. Text you type is used too, and takes priority. "
+                f"Max {MAX_FILE_BYTES // (1024 * 1024)} MB."
             )
-
-        st.session_state.document = {
-            "file_id": uploaded_file.file_id,
-            "name": uploaded_file.name,
-            "method": extracted["method"],
-            "page_count": extracted["page_count"],
-            "truncated": extracted["truncated"]
-        }
-        st.session_state.document_text = extracted["text"]
-
-    except DocumentError as error:
-        st.session_state.document = None
-        st.session_state.pop("document_text", None)
-        st.error(str(error))
-
-    except Exception:
-        st.session_state.document = None
-        st.session_state.pop("document_text", None)
-        st.error(
-            "Something went wrong while reading this document. "
-            "Try again, or paste the text above instead."
         )
 
-document = st.session_state.document
-
-if document:
-    read_with = {
-        "gemini": "scanned PDF, read with Gemini",
-        "docx": "Word document"
-    }.get(document["method"], "text extracted")
-
-    pages = (
-        f"{document['page_count']} page(s), "
-        if document["page_count"]
-        else ""
-    )
-
-    st.caption(
-        f"📄 {document['name']}: {pages}{read_with}."
-    )
-
-    if document["truncated"]:
-        st.warning(
-            "This document is long, so only the first part will be used. "
-            "Trim the text below if important details are missing."
+        location = st.text_input(
+            "Location",
+            placeholder="Example: San Diego, California",
+            help="Optional when you upload a document that states the job location."
         )
 
-    with st.expander(
-        "Review text from document",
-        expanded=False
+    if uploaded_file is None:
+        st.session_state.document = None
+        st.session_state.pop("document_text", None)
+
+    elif (
+        st.session_state.document is None
+        or st.session_state.document["file_id"] != uploaded_file.file_id
     ):
-        st.text_area(
-            "Text used for the search (edit to remove anything irrelevant)",
-            key="document_text",
-            height=250
-        )
-
-location = st.text_input(
-    "Location",
-    placeholder="Example: San Diego, California",
-    help=(
-        "Optional when you upload a document that states the job location."
-    )
-)
-
-if st.button(
-    "Find possible candidates",
-    type="primary"
-):
-
-    document_text = (
-        st.session_state.get("document_text", "")
-        if document
-        else ""
-    )
-
-    search_description = build_role_description(
-        role_description,
-        document_text,
-        document["name"] if document else ""
-    )
-
-    if not search_description.strip():
-        st.warning(
-            "Please describe the role requirements "
-            "or upload a job description document."
-        )
-
-    elif not location.strip() and not document_text.strip():
-        st.warning(
-            "Please enter a location."
-        )
-
-    else:
-
         try:
-
-            with st.spinner(
-                "Searching public sources and analyzing candidates..."
-            ):
-
-                role_requirements = analyze_role(
-                    search_description,
-                    location
+            with st.spinner("Reading document..."):
+                extracted = extract_document_text(
+                    uploaded_file.getvalue(),
+                    uploaded_file.name
                 )
 
-                if not location.strip():
-                    found_location = role_requirements.get(
-                        "location",
-                        ""
-                    )
+            st.session_state.document = {
+                "file_id": uploaded_file.file_id,
+                "name": uploaded_file.name,
+                "method": extracted["method"],
+                "page_count": extracted["page_count"],
+                "truncated": extracted["truncated"]
+            }
+            st.session_state.document_text = extracted["text"]
 
-                    st.info(
-                        f"Location from document: {found_location}"
-                        if found_location
-                        else "No location found in the document, "
-                        "so the search is not limited by location."
-                    )
+        except DocumentError as error:
+            st.session_state.document = None
+            st.session_state.pop("document_text", None)
+            st.error(str(error))
 
-                search_queries = generate_search_queries(
-                    role_requirements
-                )
-
-                web_results = search_public_web(
-                    search_queries
-                )
-
-                candidates = extract_candidates(
-                    role_requirements,
-                    web_results
-                )
-
-                candidates = rank_candidates(
-                    candidates,
-                    role_requirements
-                )
-
-            st.session_state.candidates = candidates
-            st.session_state.feedback = {}
-
-            st.success(
-                f"Search complete. Found "
-                f"{len(candidates)} possible candidates."
-            )
-
-        except Exception as error:
-
+        except Exception:
+            st.session_state.document = None
+            st.session_state.pop("document_text", None)
             st.error(
-                "The candidate search failed."
+                "Something went wrong while reading this document. "
+                "Try again, or type the requirements instead."
             )
 
-            st.code(str(error))
+    document = st.session_state.document
 
+    if document:
+        read_with = {
+            "gemini": "scanned PDF, read with Gemini",
+            "docx": "Word document"
+        }.get(document["method"], "text extracted")
+
+        pages = (
+            f"{document['page_count']} page(s), "
+            if document["page_count"]
+            else ""
+        )
+
+        st.caption(f":material/description: {document['name']}: {pages}{read_with}.")
+
+        if document["truncated"]:
+            st.warning(
+                "This document is long, so only the first part will be used. "
+                "Trim the text below if important details are missing."
+            )
+
+        with st.expander("Review text from document"):
+            st.text_area(
+                "Text used for the search (edit to remove anything irrelevant)",
+                key="document_text",
+                height=250
+            )
+
+    with st.container(key="find_button"):
+        find_clicked = st.button(
+            "Find candidates",
+            type="primary",
+            icon=":material/travel_explore:"
+        )
+
+    if find_clicked:
+
+        document_text = (
+            st.session_state.get("document_text", "")
+            if document
+            else ""
+        )
+
+        search_description = build_role_description(
+            role_description,
+            document_text,
+            document["name"] if document else ""
+        )
+
+        if not search_description.strip():
+            st.warning(
+                "Please describe the role requirements "
+                "or upload a job description document."
+            )
+
+        elif not location.strip() and not document_text.strip():
+            st.warning("Please enter a location.")
+
+        else:
+
+            try:
+
+                with st.status("Searching for candidates…", expanded=True) as status:
+
+                    st.write("Reading the role requirements…")
+                    role_requirements = analyze_role(
+                        search_description,
+                        location
+                    )
+
+                    if not location.strip():
+                        found_location = role_requirements.get("location", "")
+                        st.write(
+                            f"Location from document: {found_location}"
+                            if found_location
+                            else "No location found in the document, "
+                            "so the search is not limited by location."
+                        )
+
+                    st.write("Expanding titles, project types and companies…")
+                    search_queries = generate_search_queries(role_requirements)
+
+                    st.write("Searching public sources…")
+                    web_results = search_public_web(search_queries)
+
+                    st.write("Pulling out candidates and their evidence…")
+                    candidates = extract_candidates(role_requirements, web_results)
+
+                    st.write("Scoring and ranking…")
+                    candidates = rank_candidates(candidates, role_requirements)
+
+                    status.update(
+                        label=f"Search complete: {len(candidates)} possible candidates",
+                        state="complete",
+                        expanded=False
+                    )
+
+                st.session_state.candidates = candidates
+                st.session_state.feedback = {}
+
+            except Exception as error:
+
+                st.error("The candidate search failed. Please try again.")
+
+                with st.expander("Technical details"):
+                    st.code(str(error))
+
+
+# ---------------------------------------------------------------- Results
 
 if st.session_state.candidates:
 
-    st.header("Possible candidates")
+    count = len(st.session_state.candidates)
+    st.html(
+        f"""
+        <div class="bs-results-head">
+          <div>
+            <div class="bs-eyebrow">Results</div>
+            <h2>{count} possible candidate{'s' if count != 1 else ''}</h2>
+          </div>
+          <span class="bs-muted">Ranked by match score. Check every claim against its source.</span>
+        </div>
+        """
+    )
 
-    for index, candidate in enumerate(
-        st.session_state.candidates
-    ):
-        render_candidate(
-            candidate,
-            index,
-            show_buttons=True
-        )
+    for index, candidate in enumerate(st.session_state.candidates):
+        render_candidate(candidate, index, show_buttons=True)
 
-elif st.session_state.candidates == []:
 
-    if "feedback" in st.session_state:
-        pass
+render_footer()
