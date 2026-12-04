@@ -88,6 +88,17 @@ feedback = Table(
 )
 
 
+users = Table(
+    "users",
+    metadata,
+    Column("email", String(320), primary_key=True),
+    Column("issuer", Text, nullable=False),
+    Column("subject", String(255), nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+)
+
+
 def database_url() -> str:
     return os.getenv(DATABASE_URL_NAME, "").strip() or f"sqlite:///{DEFAULT_SQLITE_PATH}"
 
@@ -144,6 +155,48 @@ class Storage:
             with self.engine.begin() as connection:
                 for table in metadata.sorted_tables:
                     connection.execute(text(f'ALTER TABLE "{table.name}" ENABLE ROW LEVEL SECURITY'))
+
+    # ------------------------------------------------------------ users
+
+    def record_sign_in(self, user_email, *, issuer: str, subject: str) -> bool:
+        """Link an email to the provider account that first signed in with it.
+
+        Returns False if a different account (issuer + subject) now presents
+        the same email, for example an account that was deleted and recreated.
+        An administrator can allow it with forget_user().
+        """
+
+        user = _user(user_email)
+        if not issuer or not subject:
+            raise ValueError("issuer and subject are required.")
+
+        now = _now()
+
+        with self.engine.begin() as connection:
+            row = connection.execute(
+                select(users.c.issuer, users.c.subject).where(users.c.email == user)
+            ).first()
+
+            if row is None:
+                connection.execute(users.insert().values(
+                    email=user, issuer=issuer, subject=subject,
+                    first_seen_at=now, last_seen_at=now,
+                ))
+                return True
+
+            if (row.issuer, row.subject) != (issuer, subject):
+                return False
+
+            connection.execute(
+                users.update().where(users.c.email == user).values(last_seen_at=now)
+            )
+            return True
+
+    def forget_user(self, user_email) -> None:
+        """Unlink an email from its provider account (admin), keeping their data."""
+
+        with self.engine.begin() as connection:
+            connection.execute(delete(users).where(users.c.email == _user(user_email)))
 
     # ------------------------------------------------------------ searches
 
