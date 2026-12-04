@@ -1,3 +1,5 @@
+import os
+import uuid
 from html import escape
 
 import streamlit as st
@@ -9,6 +11,8 @@ from services.gemini_service import (
 from services.search_service import search_public_web
 from services.candidate_service import MAX_CANDIDATES, extract_candidates
 from services.ranking_service import rank_candidates
+from services.candidate_identity import assign_candidate_ids
+from services.storage import Storage
 from services.api_keys import (
     GEMINI_KEY_NAME,
     MissingApiKeyError,
@@ -190,20 +194,81 @@ st.html(STYLES)
 if "candidates" not in st.session_state:
     st.session_state.candidates = []
 
-if "feedback" not in st.session_state:
-    st.session_state.feedback = {}
-
 if "document" not in st.session_state:
     # {"file_id", "name", "method", "page_count", "truncated"}
     st.session_state.document = None
 
 
-def candidate_key(candidate, index):
-    return (
-        candidate.get("name", "candidate")
-        + "_"
-        + str(index)
-    )
+DECISION_LABELS = {
+    "saved": "Saved",
+    "relevant": "Relevant",
+    "not_relevant": "Not relevant",
+}
+
+
+def current_user():
+    """The recruiter whose searches and saves we read and write.
+
+    Placeholder until sign-in lands (issue #8, PR 2), which replaces this with
+    the signed-in user. For local development, set DEV_USER_EMAIL in .env so
+    saves persist across refreshes. Without it (for example on a deployed site),
+    each browser session gets its own anonymous ID, so no one sees anyone
+    else's saved candidates.
+    """
+
+    dev_user = os.getenv("DEV_USER_EMAIL", "").strip()
+    if dev_user:
+        return dev_user
+
+    if "anonymous_user" not in st.session_state:
+        st.session_state.anonymous_user = f"anonymous-{uuid.uuid4()}@session.local"
+    return st.session_state.anonymous_user
+
+
+@st.cache_resource(show_spinner=False)
+def get_storage():
+    return Storage()
+
+
+storage = get_storage()
+user = current_user()
+
+
+if "search_id" not in st.session_state:
+    # New browser session: reopen this user's most recent search, if any.
+    st.session_state.search_id = None
+    st.session_state.feedback = {}
+    st.session_state.saved_count = None
+    try:
+        latest = storage.latest_search(user)
+    except Exception:
+        latest = None
+    if latest:
+        st.session_state.search_id = latest["id"]
+        st.session_state.candidates = latest["candidates"]
+        st.session_state.feedback = storage.feedback_for_search(user, latest["id"])
+
+
+def record_feedback(candidate_id, decision):
+    """Toggle a decision for the current search and store it."""
+
+    search_id = st.session_state.search_id
+    if not search_id:
+        st.toast("This search wasn't saved, so choices can't be recorded.", icon=":material/error:")
+        return
+
+    try:
+        if st.session_state.feedback.get(candidate_id) == decision:
+            storage.clear_feedback(user, search_id, candidate_id)
+            st.session_state.feedback.pop(candidate_id, None)
+        else:
+            storage.set_feedback(user, search_id, candidate_id, decision)
+            st.session_state.feedback[candidate_id] = decision
+    except Exception:
+        st.toast("Couldn't save that choice. Please try again.", icon=":material/error:")
+        return
+
+    st.session_state.saved_count = None
 
 
 def safe_url(url):
@@ -253,15 +318,17 @@ def render_items(items, mark_class, mark, title_field="", body_field="", link_la
     st.html("".join(rows))
 
 
-def render_candidate(candidate, index, show_buttons=True):
+def render_candidate(candidate, index, show_buttons=True, decision=None):
 
     name = candidate.get("name", "Unnamed candidate")
     score = candidate.get("match_score", 0) or 0
-    feedback_key = candidate_key(candidate, index)
-    current_feedback = st.session_state.feedback.get(feedback_key)
+    cid = candidate.get("id") or f"idx{index}"
+    if decision is None:
+        decision = st.session_state.feedback.get(cid)
+    current_feedback = DECISION_LABELS.get(decision)
     sources = candidate.get("sources", []) or []
 
-    with st.container(key=f"cand_{index}_{'list' if show_buttons else 'saved'}"):
+    with st.container(key=f"cand_{cid}_{'list' if show_buttons else 'saved'}"):
 
         tags = []
         if candidate.get("location"):
@@ -349,39 +416,79 @@ def render_candidate(candidate, index, show_buttons=True):
 
         if show_buttons:
             choices = [
-                ("Saved", "Save", ":material/bookmark:", "save"),
-                ("Relevant", "Relevant", ":material/thumb_up:", "relevant"),
-                ("Not relevant", "Not relevant", ":material/thumb_down:", "irrelevant"),
+                ("saved", "Saved" if decision == "saved" else "Save", ":material/bookmark:", "save"),
+                ("relevant", "Relevant", ":material/thumb_up:", "relevant"),
+                ("not_relevant", "Not relevant", ":material/thumb_down:", "irrelevant"),
             ]
             columns = st.columns([1, 1, 1, 2])
             for column, (value, label, icon, prefix) in zip(columns, choices):
                 with column:
                     if st.button(
                         label,
-                        key=f"{prefix}_{feedback_key}",
+                        key=f"{prefix}_{cid}",
                         icon=icon,
-                        type="primary" if current_feedback == value else "secondary",
+                        type="primary" if decision == value else "secondary",
+                        help="Click again to undo" if decision == value else None,
                         width="stretch"
                     ):
-                        st.session_state.feedback[feedback_key] = value
+                        record_feedback(cid, value)
                         st.rerun()
 
 
-@st.dialog("Saved candidates", width="large")
+def search_label(search):
+    title = (search.get("title") or "").strip()
+    if not title:
+        first_line = (search.get("role_description") or "").strip().splitlines()
+        title = first_line[0] if first_line else "Search"
+    if len(title) > 70:
+        title = title[:67].rstrip() + "…"
+    location = (search.get("location") or "").strip()
+    searched_at = search.get("searched_at")
+    when = f"{searched_at:%b} {searched_at.day}, {searched_at.year}" if searched_at else ""
+    return " · ".join(part for part in (title, location, when) if part)
+
+
+@st.dialog("Saved candidates", width="large", on_dismiss="rerun")
 def show_saved_candidates():
 
-    saved_candidates = [
-        (index, candidate)
-        for index, candidate in enumerate(st.session_state.candidates)
-        if st.session_state.feedback.get(candidate_key(candidate, index)) == "Saved"
-    ]
+    try:
+        saved = storage.saved_candidates(user)
+    except Exception:
+        st.error("Couldn't load saved candidates. Please try again.")
+        return
 
-    if not saved_candidates:
+    if not saved:
         st.info("You have not saved any candidates yet.")
         return
 
-    for index, candidate in saved_candidates:
-        render_candidate(candidate, index, show_buttons=False)
+    st.caption(f"{len(saved)} saved, from every search you've run. Most recent first.")
+
+    for index, entry in enumerate(saved):
+        candidate = entry["candidate"]
+        render_candidate(candidate, index, show_buttons=False, decision="saved")
+
+        searches_text = "; ".join(search_label(search) for search in entry["saved_from"])
+        info_column, remove_column = st.columns([4, 1], vertical_alignment="center")
+        with info_column:
+            st.caption(f":material/history: Saved from: {searches_text}")
+        with remove_column:
+            if st.button(
+                "Remove",
+                key=f"unsave_{candidate.get('id', index)}",
+                icon=":material/bookmark_remove:",
+                width="stretch"
+            ):
+                try:
+                    storage.unsave(user, candidate.get("id"))
+                    st.session_state.feedback = {
+                        cid: decision
+                        for cid, decision in st.session_state.feedback.items()
+                        if not (cid == candidate.get("id") and decision == "saved")
+                    }
+                    st.session_state.saved_count = None
+                except Exception:
+                    st.toast("Couldn't remove that candidate. Please try again.", icon=":material/error:")
+                st.rerun(scope="fragment")
 
 
 def is_invalid_key_error(error):
@@ -436,9 +543,13 @@ def render_footer():
 
 # ---------------------------------------------------------------- Nav
 
-saved_count = sum(
-    1 for feedback in st.session_state.feedback.values() if feedback == "Saved"
-)
+if st.session_state.saved_count is None:
+    try:
+        st.session_state.saved_count = storage.saved_count(user)
+    except Exception:
+        st.session_state.saved_count = 0
+
+saved_count = st.session_state.saved_count
 
 nav_left, nav_right = st.columns([3, 1], vertical_alignment="center")
 
@@ -659,10 +770,10 @@ with st.container(key="search_panel"):
                     )
 
                     st.write("Scoring and ranking…")
-                    candidates = rank_candidates(
+                    candidates = assign_candidate_ids(rank_candidates(
                         candidates,
                         role_requirements
-                    )[:MAX_CANDIDATES]
+                    ))[:MAX_CANDIDATES]
 
                     status.update(
                         label=f"Search complete: {len(candidates)} possible candidates",
@@ -673,6 +784,26 @@ with st.container(key="search_panel"):
                 st.session_state.candidates = candidates
                 st.session_state.feedback = {}
                 st.session_state.used_fallback = used_fallback
+
+                try:
+                    st.session_state.search_id = storage.create_search(
+                        user,
+                        title=" ".join(
+                            str(role_requirements.get(field) or "").strip()
+                            for field in ("seniority", "role_family")
+                        ).strip(),
+                        role_description=search_description,
+                        location=location.strip() or str(role_requirements.get("location") or ""),
+                        requirements=role_requirements,
+                        ranked_candidates=candidates,
+                    )
+                except Exception:
+                    st.session_state.search_id = None
+                    st.warning(
+                        "Results are shown, but this search couldn't be stored, so "
+                        "Save and feedback won't be kept. Try the search again.",
+                        icon=":material/cloud_off:"
+                    )
 
             except MissingApiKeyError:
 

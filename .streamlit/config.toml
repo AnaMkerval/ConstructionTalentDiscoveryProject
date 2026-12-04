@@ -6,6 +6,10 @@
 # Keep in sync with MAX_FILE_BYTES in services/document_service.py.
 maxUploadSize = 10
 
+[browser]
+# Don't send usage statistics from recruiters' browsers to Streamlit.
+gatherUsageStats = false
+
 [client]
 toolbarMode = "minimal"
 
