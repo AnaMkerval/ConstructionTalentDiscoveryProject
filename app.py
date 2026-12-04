@@ -1,5 +1,5 @@
+import logging
 import os
-import uuid
 from html import escape
 
 import streamlit as st
@@ -13,6 +13,7 @@ from services.candidate_service import MAX_CANDIDATES, extract_candidates
 from services.ranking_service import rank_candidates
 from services.candidate_identity import assign_candidate_ids
 from services.storage import Storage
+from services.auth import AccessPolicy, check_access
 from services.api_keys import (
     GEMINI_KEY_NAME,
     MissingApiKeyError,
@@ -26,6 +27,8 @@ from services.document_service import (
     extract_document_text
 )
 
+
+logger = logging.getLogger(__name__)
 
 BRIGHT_SKY_SITE = "https://www.brightskyrecruiting.com"
 BRIGHT_SKY_LINKEDIN = "https://www.linkedin.com/company/bright-sky-recruiting/"
@@ -206,47 +209,12 @@ DECISION_LABELS = {
 }
 
 
-def current_user():
-    """The recruiter whose searches and saves we read and write.
-
-    Placeholder until sign-in lands (issue #8, PR 2), which replaces this with
-    the signed-in user. For local development, set DEV_USER_EMAIL in .env so
-    saves persist across refreshes. Without it (for example on a deployed site),
-    each browser session gets its own anonymous ID, so no one sees anyone
-    else's saved candidates.
-    """
-
-    dev_user = os.getenv("DEV_USER_EMAIL", "").strip()
-    if dev_user:
-        return dev_user
-
-    if "anonymous_user" not in st.session_state:
-        st.session_state.anonymous_user = f"anonymous-{uuid.uuid4()}@session.local"
-    return st.session_state.anonymous_user
-
-
 @st.cache_resource(show_spinner=False)
 def get_storage():
     return Storage()
 
 
 storage = get_storage()
-user = current_user()
-
-
-if "search_id" not in st.session_state:
-    # New browser session: reopen this user's most recent search, if any.
-    st.session_state.search_id = None
-    st.session_state.feedback = {}
-    st.session_state.saved_count = None
-    try:
-        latest = storage.latest_search(user)
-    except Exception:
-        latest = None
-    if latest:
-        st.session_state.search_id = latest["id"]
-        st.session_state.candidates = latest["candidates"]
-        st.session_state.feedback = storage.feedback_for_search(user, latest["id"])
 
 
 def record_feedback(candidate_id, decision):
@@ -541,6 +509,178 @@ def render_footer():
     )
 
 
+# ---------------------------------------------------------------- Sign-in
+
+PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
+
+
+def secrets_section(name):
+    try:
+        return st.secrets.get(name)
+    except Exception:
+        # No secrets file at all.
+        return None
+
+
+def auth_providers():
+    """st.login providers set up in secrets: None for a single unnamed one."""
+
+    auth = secrets_section("auth")
+    if not auth:
+        return []
+
+    providers = [None] if auth.get("client_id") else []
+    for name, section in auth.items():
+        if hasattr(section, "get") and section.get("client_id"):
+            providers.append(name)
+    return providers
+
+
+def render_wordmark():
+    st.html(
+        """
+        <div class="bs-nav">
+          <div class="bs-word">Construction <span>Talent Discovery</span></div>
+        </div>
+        """
+    )
+
+
+def gate_page(eyebrow, heading_html, lede):
+    """A full page shown instead of the app (sign-in, access denied, setup)."""
+
+    render_wordmark()
+    st.html(
+        f"""
+        <section class="bs-hero">
+          <div class="bs-eyebrow">{escape(eyebrow)}</div>
+          <h1>{heading_html}</h1>
+          <p class="lede">{escape(lede)}</p>
+        </section>
+        """
+    )
+
+
+def stop_with_footer():
+    render_footer()
+    st.stop()
+
+
+def sign_in_page(providers):
+    gate_page(
+        "Bright Sky Recruiting",
+        "Sign in to find the builders behind the <em>projects.</em>",
+        "Use your Bright Sky work account. Your searches and saved candidates "
+        "are kept under your account and only you can see them."
+    )
+    with st.container(key="find_button", horizontal=True):
+        for provider in providers:
+            label = PROVIDER_LABELS.get(provider, (provider or "").title())
+            if st.button(
+                f"Sign in with {label}" if label else "Sign in",
+                key=f"login_{provider or 'default'}",
+                type="primary",
+                icon=":material/login:"
+            ):
+                if provider:
+                    st.login(provider)
+                else:
+                    st.login()
+    st.caption(
+        "Signing in sets one essential cookie that keeps you signed in for up to 30 days. "
+        "No tracking or advertising cookies are used."
+    )
+    stop_with_footer()
+
+
+def access_denied_page(email):
+    gate_page(
+        "Access denied",
+        "This account can't use <em>this app.</em>",
+        f"{email or 'The account you signed in with'} isn't allowed. Sign in with your "
+        "Bright Sky work account, or ask your administrator to add you."
+    )
+    if st.button("Sign out and try another account", icon=":material/logout:", type="primary"):
+        st.logout()
+    stop_with_footer()
+
+
+def setup_needed_page():
+    gate_page(
+        "Setup needed",
+        "Sign-in isn't <em>set up yet.</em>",
+        "The site administrator needs to add the [auth] and [access] sections to the "
+        "deployment's secrets. See the README."
+    )
+    stop_with_footer()
+
+
+def require_user():
+    """The signed-in, allowed recruiter's email. Stops the page otherwise.
+
+    Runs on every rerun, so allowlist changes apply immediately.
+    """
+
+    providers = auth_providers()
+
+    if not providers:
+        # Local development only: never set DEV_USER_EMAIL on a deployment.
+        dev_user = os.getenv("DEV_USER_EMAIL", "").strip().lower()
+        if dev_user:
+            return dev_user, False
+        setup_needed_page()
+
+    if not st.user.is_logged_in:
+        sign_in_page(providers)
+
+    decision = check_access(
+        st.user.to_dict(),
+        AccessPolicy.from_config(secrets_section("access"))
+    )
+
+    if not decision.allowed:
+        logger.warning("Sign-in refused for %s: %s", decision.email or "unknown", decision.reason)
+        access_denied_page(decision.email)
+
+    identity = (decision.email, decision.issuer, decision.subject)
+    if st.session_state.get("bound_identity") != identity:
+        try:
+            same_account = storage.record_sign_in(
+                decision.email, issuer=decision.issuer, subject=decision.subject
+            )
+        except Exception:
+            logger.exception("Couldn't record sign-in")
+            st.error("Couldn't check your account. Refresh the page to try again.")
+            st.stop()
+        if not same_account:
+            logger.warning("Sign-in refused for %s: a different account is linked to this email",
+                           decision.email)
+            access_denied_page(decision.email)
+        st.session_state.bound_identity = identity
+
+    return decision.email, True
+
+
+user, signed_in = require_user()
+
+
+if st.session_state.get("session_user") != user:
+    # New session, or a different user: reopen this user's most recent search.
+    st.session_state.session_user = user
+    st.session_state.search_id = None
+    st.session_state.candidates = []
+    st.session_state.feedback = {}
+    st.session_state.saved_count = None
+    try:
+        latest = storage.latest_search(user)
+    except Exception:
+        latest = None
+    if latest:
+        st.session_state.search_id = latest["id"]
+        st.session_state.candidates = latest["candidates"]
+        st.session_state.feedback = storage.feedback_for_search(user, latest["id"])
+
+
 # ---------------------------------------------------------------- Nav
 
 if st.session_state.saved_count is None:
@@ -551,25 +691,29 @@ if st.session_state.saved_count is None:
 
 saved_count = st.session_state.saved_count
 
-nav_left, nav_right = st.columns([3, 1], vertical_alignment="center")
+nav_left, nav_right = st.columns([2, 1], vertical_alignment="center")
 
 with nav_left:
-    st.html(
-        f"""
-        <div class="bs-nav">
-          <div class="bs-word">Construction <span>Talent Discovery</span></div>
-        </div>
-        """
-    )
+    render_wordmark()
 
 with nav_right:
-    with st.container(key="nav_saved"):
+    with st.container(key="nav_saved", horizontal=True, horizontal_alignment="right"):
         if st.button(
             f"Saved ({saved_count})",
             icon=":material/bookmarks:",
             type="secondary"
         ):
             show_saved_candidates()
+
+        with st.popover("Account", icon=":material/account_circle:", help=user):
+            if signed_in:
+                st.caption("Signed in as")
+                st.markdown(f"**{escape(user)}**")
+                if st.button("Sign out", icon=":material/logout:", width="stretch"):
+                    st.logout()
+            else:
+                st.caption("Local development: sign-in is off")
+                st.markdown(f"**{escape(user)}**")
 
 
 # ---------------------------------------------------------------- Hero
