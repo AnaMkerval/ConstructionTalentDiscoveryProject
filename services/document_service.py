@@ -29,6 +29,7 @@ from google.genai import types
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from services.api_keys import gemini_key
 from services.gemini_service import MODEL_NAME
 
 
@@ -99,12 +100,13 @@ def _extract_with_pypdf(pdf_bytes: bytes) -> tuple[str, int]:
 
 def _extract_with_gemini(pdf_bytes: bytes) -> str:
 
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = gemini_key()
 
     if not api_key:
         raise DocumentError(
             "This PDF looks scanned and needs Gemini to read it, "
-            "but GEMINI_API_KEY was not found."
+            "but reading scanned files isn't set up on this site yet. "
+            "Upload a text-based PDF or .docx, or type the requirements."
         )
 
     client = genai.Client(api_key=api_key)

@@ -68,7 +68,7 @@ filters and the test cases.
 ## 5. Current architecture (prototype)
 
 ```
-Streamlit (app.py)  ──calls──▶  services/*  ──▶  Gemini, Tavily
+Streamlit (app.py)  ──calls──▶  services/*  ──▶  Gemini, Tavily (ddgs / DuckDuckGo fallback)
      │
      └─ st.session_state (candidates, feedback): lost on refresh
 ```
@@ -242,6 +242,17 @@ network error.
 - **Access:** internal to Bright Sky, not public. **OPEN:** shared password, magic link, or SSO.
 - **Cost:** each search uses up to 30 Tavily calls and several Gemini calls. Show usage, and rate
   limit by user.
+- **Search fallback:** if `TAVILY_API_KEY` is missing or a Tavily call fails, each query falls
+  back to `ddgs` (DuckDuckGo, no key). It is unofficial, rate-limited and returns short snippets,
+  so it's a backup only. Each result records its `provider` (`tavily` or `ddgs`) and the UI says
+  when the fallback was used. If some searches fail, the rest are still used. Gemini has no
+  fallback, so the app still needs a Gemini key.
+- **API keys:** decided: the site uses keys from Gemini and Tavily accounts that Bright Sky owns,
+  set as deployment secrets. No team member's personal key is tied to the site, and recruiters
+  never enter keys. `services/api_keys.py` reads them from the environment (Streamlit exposes
+  root-level secrets as environment variables). Without a Gemini key the page shows a setup
+  message and disables search. **OPEN:** Bright Sky to create the accounts (both have free tiers)
+  and decide on a spending limit.
 - **Privacy:** data about real people is collected, so set a retention policy and offer
   delete-on-request (CCPA applies to California residents).
 - **Accessibility:** WCAG AA contrast, keyboard navigation, and no information conveyed by color
@@ -278,3 +289,5 @@ network error.
 6. Do you have brand guidelines?
 7. Do you need export to an ATS or spreadsheet?
 8. How long may candidate data be kept?
+9. Can Bright Sky create Gemini and Tavily accounts for the site's API keys, and what monthly
+   spending limit should we set?
