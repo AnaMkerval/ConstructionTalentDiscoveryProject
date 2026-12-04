@@ -30,7 +30,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from services.api_keys import gemini_key
-from services.gemini_service import MODEL_NAME
+from services.gemini_service import gemini_client, generate
 
 
 load_dotenv()
@@ -109,18 +109,18 @@ def _extract_with_gemini(pdf_bytes: bytes) -> str:
             "Upload a text-based PDF or .docx, or type the requirements."
         )
 
-    client = genai.Client(api_key=api_key)
+    client = gemini_client(api_key)
 
-    response = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=[
+    response = generate(
+        client,
+        [
             types.Part.from_bytes(
                 data=pdf_bytes,
                 mime_type="application/pdf"
             ),
             GEMINI_TRANSCRIBE_PROMPT
         ],
-        config=types.GenerateContentConfig(
+        types.GenerateContentConfig(
             temperature=0.1
         )
     )

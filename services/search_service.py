@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -16,11 +17,17 @@ from services.api_keys import tavily_key
 load_dotenv()
 
 
+# Where to look for each kind of query. "include_domains" limits a search to
+# those sites. LinkedIn profiles (linkedin.com/in) name real people with
+# their title and employer, so they are the most reliable source of leads.
+LINKEDIN_PROFILES = ["linkedin.com/in"]
+
 CATEGORY_SETTINGS = {
     "title_queries": {
         "search_depth": "basic",
-        "max_results": 5,
-        "priority": 1
+        "max_results": 6,
+        "priority": 1,
+        "include_domains": LINKEDIN_PROFILES
     },
     "project_queries": {
         "search_depth": "advanced",
@@ -30,7 +37,8 @@ CATEGORY_SETTINGS = {
     "skill_queries": {
         "search_depth": "basic",
         "max_results": 5,
-        "priority": 3
+        "priority": 3,
+        "include_domains": LINKEDIN_PROFILES
     },
     "company_queries": {
         "search_depth": "advanced",
@@ -40,7 +48,8 @@ CATEGORY_SETTINGS = {
     "broader_queries": {
         "search_depth": "basic",
         "max_results": 5,
-        "priority": 5
+        "priority": 5,
+        "include_domains": LINKEDIN_PROFILES
     },
     "evidence_queries": {
         "search_depth": "advanced",
@@ -48,6 +57,75 @@ CATEGORY_SETTINGS = {
         "priority": 6
     }
 }
+
+
+# Job boards and staffing sites. Their pages describe open positions, not
+# people, so they never yield candidates. Excluded from every search.
+JOB_SITE_DOMAINS = [
+    "indeed.com",
+    "ziprecruiter.com",
+    "glassdoor.com",
+    "simplyhired.com",
+    "careerbuilder.com",
+    "monster.com",
+    "jobleads.com",
+    "vaia.com",
+    "hiringcafe.com",
+    "diversityjobs.com",
+    "ihireengineering.com",
+    "ihireconstruction.com",
+    "jobsinconstruction.com",
+    "constructionjobs.com",
+    "trabajo.org",
+    "gem.com",
+    "michaelpage.com",
+    "roberthalf.com",
+    "lensa.com",
+    "talent.com",
+    "jooble.org",
+    "salary.com",
+    "builtin.com",
+    "dice.com",
+    "snagajob.com",
+    "k2staffinginc.com",
+    "amundsongroup.com",
+    "thebirmgroup.com"
+]
+
+# Link paths and page titles that mark a job ad, salary page or careers page.
+JOB_PATH_PATTERN = re.compile(
+    r"/(jobs?|careers?|job-details?|job-listings?|open-positions?|openings|"
+    r"apply|vacanc(y|ies)|employment|hiring|recruit\w*)(/|-|\.|$)"
+    r"|/q-|/apply-|/open-position",
+    re.IGNORECASE
+)
+JOB_HOST_PATTERN = re.compile(r"^(jobs|careers|apply|hire)\.", re.IGNORECASE)
+JOB_TITLE_PATTERN = re.compile(
+    r"\b(jobs|hiring|job opening|now hiring|apply now|open roles?|salary|"
+    r"salaries|careers|vacanc(y|ies))\b",
+    re.IGNORECASE
+)
+
+
+def is_job_posting(url: str, title: str = "") -> bool:
+    """True for job ads, job boards, salary and careers pages."""
+
+    parts = urlsplit(str(url).strip())
+    host = parts.netloc.lower().removeprefix("www.")
+
+    if any(
+        host == domain or host.endswith("." + domain)
+        for domain in JOB_SITE_DOMAINS
+    ):
+        return True
+
+    if JOB_HOST_PATTERN.search(host):
+        return True
+
+    if JOB_PATH_PATTERN.search(parts.path):
+        return True
+
+    return bool(JOB_TITLE_PATTERN.search(str(title or "")))
 
 
 CATEGORY_ORDER = [
@@ -61,11 +139,11 @@ CATEGORY_ORDER = [
 
 
 CATEGORY_QUERY_LIMITS = {
-    "title_queries": 6,
-    "project_queries": 6,
-    "skill_queries": 6,
-    "company_queries": 4,
-    "broader_queries": 3,
+    "title_queries": 8,
+    "project_queries": 5,
+    "skill_queries": 5,
+    "company_queries": 3,
+    "broader_queries": 4,
     "evidence_queries": 5
 }
 
@@ -213,12 +291,19 @@ def search_with_tavily(
         api_key=api_key
     )
 
-    response = client.search(
-        query=query,
-        search_depth=settings["search_depth"],
-        max_results=settings["max_results"],
-        include_answer=False
-    )
+    search_options = {
+        "query": query,
+        "search_depth": settings["search_depth"],
+        "max_results": settings["max_results"],
+        "include_answer": False
+    }
+
+    if settings.get("include_domains"):
+        search_options["include_domains"] = settings["include_domains"]
+    else:
+        search_options["exclude_domains"] = JOB_SITE_DOMAINS
+
+    response = client.search(**search_options)
 
     if not isinstance(response, dict):
         raise ValueError("Tavily returned an invalid response.")
@@ -235,6 +320,9 @@ def search_with_tavily(
         if not isinstance(item, dict) or not item.get("url"):
             continue
 
+        if is_job_posting(item.get("url"), item.get("title")):
+            continue
+
         results.append(
             build_result(
                 category,
@@ -248,6 +336,17 @@ def search_with_tavily(
         )
 
     return results
+
+
+def ddgs_query(query: str, settings: dict) -> str:
+    """ddgs has no domain filter parameter, so use the site: operator."""
+
+    domains = settings.get("include_domains") or []
+
+    if domains:
+        return f"site:{domains[0]} {query}"
+
+    return query
 
 
 def search_with_ddgs(
@@ -266,7 +365,7 @@ def search_with_ddgs(
         try:
             with DDGS_SLOTS:
                 raw_results = DDGS().text(
-                    query,
+                    ddgs_query(query, settings),
                     max_results=settings["max_results"]
                 ) or []
             break
@@ -280,7 +379,9 @@ def search_with_ddgs(
     raw_results = [
         item
         for item in raw_results
-        if isinstance(item, dict) and item.get("href")
+        if isinstance(item, dict)
+        and item.get("href")
+        and not is_job_posting(item.get("href"), item.get("title"))
     ]
 
     # ddgs returns no relevance score, so derive one from result position

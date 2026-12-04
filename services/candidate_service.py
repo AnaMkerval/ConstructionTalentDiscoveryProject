@@ -3,24 +3,62 @@ import os
 from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
+from pydantic import BaseModel
 
 from services.api_keys import require_gemini_key
-from services.gemini_service import MODEL_NAME
+from services.gemini_service import gemini_client, generate_json
+
+
+# The exact structure Gemini must return (structured output). This keeps the
+# answer valid JSON with every field present.
+class VerifiedFact(BaseModel):
+    claim: str
+    evidence: str
+    source_url: str
+
+
+class Inference(BaseModel):
+    claim: str
+    reasoning: str
+    source_url: str
+
+
+class CandidateResult(BaseModel):
+    name: str
+    professional_identity: str
+    location: str
+    confidence: str
+    match_summary: str
+    match_reasons: list[str]
+    concerns: list[str]
+    verified_facts: list[VerifiedFact]
+    reasonable_inferences: list[Inference]
+    unknowns: list[str]
+    sources: list[str]
+
+
+class CandidateList(BaseModel):
+    candidates: list[CandidateResult]
 
 
 load_dotenv()
 
 
-SOURCE_CATEGORIES = [
-    "title_queries",
-    "project_queries",
-    "skill_queries",
-    "company_queries",
-    "broader_queries",
-    "evidence_queries"
-]
+# How many pages from each kind of search Gemini reads (40 in total). LinkedIn
+# profile searches (title, skill, broader) name a real person on nearly every
+# page, so they get the largest share.
+SOURCES_PER_CATEGORY = {
+    "title_queries": 16,
+    "project_queries": 5,
+    "skill_queries": 6,
+    "company_queries": 3,
+    "broader_queries": 5,
+    "evidence_queries": 5
+}
+
+SOURCE_CATEGORIES = list(SOURCES_PER_CATEGORY)
+
+MAX_CANDIDATES = 12
 
 
 def normalize_source_url(url: str) -> str:
@@ -41,7 +79,6 @@ def normalize_source_url(url: str) -> str:
 
 def select_sources(
     web_results: list[dict],
-    per_category: int = 8,
     max_sources: int = 40
 ) -> list[dict]:
 
@@ -66,7 +103,7 @@ def select_sources(
             )
         ]
 
-        for result in category_results[:per_category]:
+        for result in category_results[:SOURCES_PER_CATEGORY[category]]:
 
             url = str(
                 result.get("url", "")
@@ -208,34 +245,18 @@ Important rules:
 13. Every verified fact must include evidence and an exact source URL
     copied from the sources above.
 14. Use only URLs provided above.
-15. Return up to 8 possible candidates.
+15. Return up to {MAX_CANDIDATES} possible candidates, strongest matches first.
 16. Return JSON only.
 """
 
-    client = genai.Client(
-        api_key=api_key
+    client = gemini_client(api_key)
+
+    result = generate_json(
+        client,
+        prompt,
+        temperature=0.3,
+        schema=CandidateList
     )
-
-    response = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.3,
-            response_mime_type="application/json"
-        )
-    )
-
-    try:
-        result = json.loads(response.text)
-    except json.JSONDecodeError as error:
-        raise ValueError(
-            f"Gemini returned invalid JSON: {response.text}"
-        ) from error
-
-    if not isinstance(result, dict):
-        raise ValueError(
-            "Gemini returned JSON that is not an object."
-        )
 
     candidates = result.get(
         "candidates",
@@ -372,4 +393,4 @@ Important rules:
         f"{len(cleaned_candidates)}"
     )
 
-    return cleaned_candidates[:8]
+    return cleaned_candidates[:MAX_CANDIDATES]

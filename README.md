@@ -36,8 +36,8 @@ Recruiter input (typed role description and/or job PDF/DOCX + location)
         ▼
 0. extract_document_text    services/document_service.py  PDF via pypdf (Gemini fallback for scans), DOCX via python-docx
 1. analyze_role             services/gemini_service.py    Gemini turns free text into structured requirements
-2. generate_search_queries  services/gemini_service.py    Builds title, project, skill, company, broader and evidence queries
-3. search_public_web        services/search_service.py    Runs up to 30 Tavily searches in parallel (DuckDuckGo fallback), then dedupes and merges
+2. generate_search_queries  services/gemini_service.py    Builds people-finding queries: LinkedIn profiles, project news, team pages, press
+3. search_public_web        services/search_service.py    Runs up to 30 Tavily searches in parallel (DuckDuckGo fallback), drops job postings, dedupes and merges
 4. extract_candidates       services/candidate_service.py Gemini pulls candidates and sorts their claims into facts, inferences and unknowns
 5. rank_candidates          services/ranking_service.py   Scores each candidate out of 100 by fixed rules
         │
@@ -92,6 +92,7 @@ cp .env.example .env               # then fill in your keys
 | `GEMINI_API_KEY` |   yes    | Google Gemini API key (company-owned on the deployed site, see below) |
 | `TAVILY_API_KEY` |    no    | Tavily search API key. Recommended: without it, or when a Tavily call fails, the app falls back to DuckDuckGo |
 | `GEMINI_MODEL`   |    no    | Gemini model override (default `gemini-3.5-flash-lite`)   |
+| `GEMINI_FALLBACK_MODELS` | no | Comma-separated models to try when the main one is overloaded (default `gemini-3.1-flash-lite,gemini-2.5-flash`) |
 
 The DuckDuckGo fallback (`ddgs`) needs no key, but it is unofficial, rate-limited and returns
 only short snippets, so it usually finds fewer candidates. The results page says when it was used.

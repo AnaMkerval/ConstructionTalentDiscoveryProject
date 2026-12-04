@@ -3,7 +3,7 @@ import os
 
 from dotenv import load_dotenv
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 from services.api_keys import require_gemini_key
 
@@ -15,6 +15,107 @@ MODEL_NAME = os.getenv(
     "GEMINI_MODEL",
     "gemini-3.5-flash-lite"
 )
+
+
+# Gemini often answers 503 "high demand" or 429 for a few seconds at a time.
+# Retry those with backoff (about 2s, then 4s) instead of failing the search.
+GEMINI_RETRY = types.HttpRetryOptions(
+    attempts=3,
+    initial_delay=2,
+    max_delay=20,
+    http_status_codes=[429, 500, 502, 503, 504]
+)
+
+
+# Models to try, in order, when the main model stays overloaded after retries.
+FALLBACK_MODELS = [
+    model.strip()
+    for model in os.getenv(
+        "GEMINI_FALLBACK_MODELS",
+        "gemini-3.1-flash-lite,gemini-2.5-flash"
+    ).split(",")
+    if model.strip() and model.strip() != MODEL_NAME
+]
+
+TEMPORARY_ERROR_CODES = {429, 500, 502, 503, 504}
+
+
+def generate(client: genai.Client, contents, config):
+    """generate_content with the main model, then each fallback model if
+    Gemini is overloaded. Other errors (bad key, bad request) raise at once."""
+
+    models = [MODEL_NAME, *FALLBACK_MODELS]
+
+    for index, model in enumerate(models):
+        try:
+            return client.models.generate_content(
+                model=model,
+                contents=contents,
+                config=config
+            )
+        except errors.APIError as error:
+            if (
+                error.code not in TEMPORARY_ERROR_CODES
+                or index == len(models) - 1
+            ):
+                raise
+            print(f"Gemini model {model} unavailable ({error.code}), trying {models[index + 1]}")
+
+
+JSON_ATTEMPTS = 2
+
+
+def generate_json(
+    client: genai.Client,
+    prompt: str,
+    temperature: float,
+    schema=None
+) -> dict:
+    """Ask Gemini for a JSON object and parse it.
+
+    schema (a Pydantic model) makes Gemini follow that exact structure, which
+    also keeps the JSON valid. If the answer still can't be parsed, ask again
+    once instead of failing the search.
+    """
+
+    config = types.GenerateContentConfig(
+        temperature=temperature,
+        response_mime_type="application/json",
+        response_schema=schema,
+        max_output_tokens=16384
+    )
+
+    for attempt in range(JSON_ATTEMPTS):
+
+        response = generate(client, prompt, config)
+        text = response.text or ""
+
+        try:
+            result = json.loads(text)
+        except json.JSONDecodeError as error:
+            print(
+                f"Gemini returned invalid JSON (attempt {attempt + 1}): {error}"
+            )
+            if attempt == JSON_ATTEMPTS - 1:
+                raise ValueError(
+                    "Gemini returned invalid JSON twice. "
+                    f"Last error: {error}"
+                ) from error
+            continue
+
+        if not isinstance(result, dict):
+            raise ValueError("Gemini returned JSON that is not an object.")
+
+        return result
+
+
+def gemini_client(api_key: str) -> genai.Client:
+    """A Gemini client that retries temporary errors."""
+
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(retry_options=GEMINI_RETRY)
+    )
 
 
 LIST_FIELDS = [
@@ -243,144 +344,129 @@ def generate_search_queries(
     broader_queries = []
     evidence_queries = []
 
-    # 1. Exact and equivalent job titles
+    # Searches look for people, not job ads. title, skill and broader
+    # queries run on LinkedIn profiles (see search_service.CATEGORY_SETTINGS);
+    # the rest run on the open web, with job sites filtered out.
 
-    for title in role_titles:
+    lead_titles = role_titles[:4]
+    main_title = lead_titles[0] if lead_titles else "construction"
 
-        add_query(
-            title_queries,
-            add_location(
-                f"{quoted(title)} construction",
-                location
-            ),
-            limit=6
-        )
+    # Short phrases make better search terms than full requirement sentences.
+    def short_terms(terms, max_words=4):
+        return [term for term in terms if len(term.split()) <= max_words]
 
-    # 2. Project type searches
+    focus_projects = short_terms(project_types)[:3]
 
-    for project_type in project_types:
+    # 1. LinkedIn profiles: each title, with each project type when given.
 
-        for title in role_titles[:3]:
+    for title in lead_titles:
 
-            add_query(
-                project_queries,
-                add_location(
-                    f"{quoted(project_type)} {quoted(title)}",
-                    location
-                ),
-                limit=10
-            )
-
-    # 3. Responsibilities and skills
-
-    skill_terms = [
-        *required_experience,
-        *responsibilities,
-        *technical_skills,
-        *must_have,
-        *preferred
-    ]
-
-    for term in skill_terms:
-
-        for title in role_titles[:2]:
+        for project_type in focus_projects or [""]:
 
             add_query(
-                skill_queries,
+                title_queries,
                 add_location(
-                    f"{quoted(term)} {quoted(title)}",
-                    location
-                ),
-                limit=12
-            )
-
-    # 4. Company type searches
-
-    for company_type in company_types:
-
-        for title in role_titles[:3]:
-
-            add_query(
-                company_queries,
-                add_location(
-                    f"{quoted(company_type)} {quoted(title)}",
+                    f"{quoted(title)} {project_type} construction",
                     location
                 ),
                 limit=8
             )
 
-    # 5. Adjacent role searches
+    # 2. Project pages and news that name the people who ran the work.
+
+    for project_type in focus_projects or ["commercial"]:
+
+        for title in lead_titles[:2]:
+
+            add_query(
+                project_queries,
+                add_location(
+                    f"{project_type} construction project {quoted(title)}",
+                    location
+                ),
+                limit=6
+            )
+
+    # 3. LinkedIn profiles that mention a required skill or experience.
+
+    skill_terms = short_terms([
+        *must_have,
+        *required_experience,
+        *technical_skills,
+        *responsibilities,
+        *preferred
+    ])
+
+    for term in skill_terms:
+
+        add_query(
+            skill_queries,
+            add_location(
+                f"{quoted(main_title)} {quoted(term)}",
+                location
+            ),
+            limit=6
+        )
+
+    # 4. Company team and leadership pages.
+
+    for company_type in short_terms(company_types)[:3] or ["general contractor"]:
+
+        add_query(
+            company_queries,
+            add_location(
+                f"{company_type} {quoted(main_title)} \"our team\"",
+                location
+            ),
+            limit=4
+        )
+
+    # 5. LinkedIn profiles for adjacent titles (people a title search misses).
 
     for title in adjacent_titles:
 
         add_query(
             broader_queries,
             add_location(
-                f"{quoted(title)} construction",
+                f"{quoted(title)} {focus_projects[0] if focus_projects else ''} construction",
                 location
             ),
-            limit=8
+            limit=6
         )
 
-    for term in [
-        *responsibilities,
-        *technical_skills,
-        *search_terms
-    ]:
+    # 6. News and press releases: promotions, hires, project milestones, awards.
+
+    for title in lead_titles[:2]:
 
         add_query(
-            broader_queries,
+            evidence_queries,
             add_location(
-                f"{quoted(term)} construction",
+                f"{quoted(title)} construction promoted OR named OR joins",
                 location
             ),
             limit=8
         )
 
-    # 6. Evidence searches designed to find named people
+    for project_type in focus_projects or ["construction"]:
 
-    evidence_terms = [
-        "project team",
-        "construction team",
-        "leadership team",
-        "staff",
-        "project manager",
-        "superintendent",
-        "general foreman",
-        "press release",
-        "project award",
-        "completed project"
-    ]
-
-    evidence_subjects = [
-        *role_titles[:4],
-        *project_types[:4]
-    ]
-
-    for subject in evidence_subjects:
-
-        for evidence_term in evidence_terms:
-
-            query = (
-                f"{quoted(subject)} "
-                f"{quoted(evidence_term)}"
-            )
-
-            query = add_location(
-                query,
+        add_query(
+            evidence_queries,
+            add_location(
+                f"{project_type} groundbreaking OR \"topping out\" OR completed "
+                f"{quoted(main_title)}",
                 location
-            )
+            ),
+            limit=8
+        )
 
-            query = (
-                f"{query} "
-                f"-jobs -careers -hiring -recruiter"
-            )
-
-            add_query(
-                evidence_queries,
-                query,
-                limit=20
-            )
+        add_query(
+            evidence_queries,
+            add_location(
+                f"{project_type} construction award {quoted(main_title)}",
+                location
+            ),
+            limit=8
+        )
 
     return {
         "title_queries": title_queries,
@@ -399,7 +485,7 @@ def analyze_role(
 
     api_key = require_gemini_key()
 
-    client = genai.Client(api_key=api_key)
+    client = gemini_client(api_key)
 
     prompt = f"""
 You are a construction recruiting research assistant.
@@ -455,27 +541,7 @@ Rules:
 15. Return JSON only.
 """
 
-    response = client.models.generate_content(
-        model=MODEL_NAME,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.2,
-            response_mime_type="application/json"
-        )
-    )
-
-    try:
-        result = json.loads(response.text)
-    except json.JSONDecodeError as error:
-
-        raise ValueError(
-            f"Gemini returned invalid JSON: {response.text}"
-        ) from error
-
-    if not isinstance(result, dict):
-        raise ValueError(
-            "Gemini returned JSON that is not an object."
-        )
+    result = generate_json(client, prompt, temperature=0.2)
 
     # A typed location wins. Otherwise keep the one Gemini found in the
     # role description (for example, from an uploaded job PDF).
