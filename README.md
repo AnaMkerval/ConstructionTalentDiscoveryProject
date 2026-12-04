@@ -62,6 +62,7 @@ Results UI (app.py)
 | UI (current)    | [Streamlit](https://streamlit.io)                              |
 | LLM             | Google Gemini via `google-genai` (model set by `GEMINI_MODEL`) |
 | Web search      | [Tavily](https://tavily.com), with [ddgs](https://pypi.org/project/ddgs/) (DuckDuckGo) as a keyless fallback |
+| Storage         | SQLAlchemy: [Supabase](https://supabase.com) Postgres when deployed, SQLite locally |
 | Language        | Python 3.11+                                                   |
 
 ## Getting started
@@ -93,6 +94,8 @@ cp .env.example .env               # then fill in your keys
 | `TAVILY_API_KEY` |    no    | Tavily search API key. Recommended: without it, or when a Tavily call fails, the app falls back to DuckDuckGo |
 | `GEMINI_MODEL`   |    no    | Gemini model override (default `gemini-3.5-flash-lite`)   |
 | `GEMINI_FALLBACK_MODELS` | no | Comma-separated models to try when the main one is overloaded (default `gemini-3.1-flash-lite,gemini-3.5-flash`) |
+| `DATABASE_URL`   |    no    | Postgres connection string (Supabase on the deployed site). Unset: a local SQLite file in `data/` |
+| `DEV_USER_EMAIL` |    no    | Local development only: skip sign-in and act as this user. Ignored when `[auth]` is configured. Never set it on a deployment |
 
 The DuckDuckGo fallback (`ddgs`) needs no key, but it is unofficial, rate-limited and returns
 only short snippets, so it usually finds fewer candidates. The results page says when it was used.
@@ -121,6 +124,88 @@ disabled. If the key is rejected, the error tells the recruiter to contact the s
 administrator. Without `TAVILY_API_KEY`, web search uses DuckDuckGo. Key lookup is in
 `services/api_keys.py`.
 
+### Saved candidates and the database
+
+Each finished search, its candidates and the recruiter's Save / Relevant / Not relevant clicks
+are stored, so saved candidates survive a refresh, a new tab, a server restart and new
+searches. The **Saved** button lists everything a recruiter saved across all their searches,
+and opening the app reopens their most recent search.
+
+- **Locally**, nothing to set up: the app creates `data/talent_discovery.db` (SQLite, gitignored).
+  Set `DEV_USER_EMAIL` in `.env` so your saves persist across refreshes.
+- **Deployed**, set `DATABASE_URL` to a Supabase Postgres connection string as a secret, next to the
+  API keys:
+  1. Create a Supabase project (Bright Sky's account). Free projects pause after about a week
+     with no activity.
+  2. *Project Settings → Database → Connection string*: copy the **Session pooler** URI (works
+     over IPv4) and fill in the database password.
+  3. Add it as `DATABASE_URL = "postgresql://..."` in the deployment's secrets.
+
+  The app creates its tables (`searches`, `candidates`, `feedback`) on first start and turns on
+  row-level security with no policies, so Supabase's public API keys can't read them. Only the
+  server connects, with the connection string. It never reaches the browser.
+
+Saves belong to the signed-in recruiter (see **Sign-in** below); recruiters never see each
+other's saved candidates.
+
+**Deleting candidate data:** `Storage().delete_candidate(candidate_id)` erases one person from
+every search and shortlist (for deletion requests), and `Storage().delete_searches_before(cutoff)`
+erases old searches (for a retention policy). Both are in `services/storage.py`.
+
+### Sign-in
+
+Recruiters sign in with their **Bright Sky work account** through Streamlit's built-in
+`st.login` (OpenID Connect). Google Workspace and Microsoft 365 are both supported; configure the
+one Bright Sky uses. Signed-out visitors see only the sign-in page. The reasoning is in
+[issue #8](https://github.com/AnaMkerval/ConstructionTalentDiscoveryProject/issues/8#issuecomment-7409636749).
+
+**Local development without sign-in:** leave `[auth]` out of `.streamlit/secrets.toml` and set
+`DEV_USER_EMAIL` in `.env`. With neither, the app shows a "Sign-in isn't set up" page.
+
+**Setting it up:**
+
+1. Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` (or paste it into the
+   deployment's secrets) and keep only the provider section Bright Sky uses.
+2. Register an OAuth client with that provider. Add one redirect URI per environment, ending in
+   `/oauth2callback`: `http://localhost:8501/oauth2callback` locally, and
+   `https://<your-app>/oauth2callback` on the deployed site.
+   - **Google:** [Google Cloud Console](https://console.cloud.google.com/apis/credentials) →
+     *Create credentials → OAuth client ID → Web application*. Set the consent screen to
+     **Internal** so only Bright Sky's Workspace accounts can sign in.
+   - **Microsoft:** [Entra admin center](https://entra.microsoft.com) → *App registrations → New
+     registration*, **single tenant**, *Web* redirect URI. Create a client secret under
+     *Certificates & secrets*. Copy the **Directory (tenant) ID**.
+3. Fill in `client_id`, `client_secret`, a random `cookie_secret` and the `[access]` section:
+   - `allowed_emails`: the recruiters who may use the app.
+   - `google_hosted_domain` (Google) or `microsoft_tenant_id` (Microsoft): **required**. They
+     stop personal Google accounts using a work address, and other Microsoft tenants claiming a
+     Bright Sky email.
+4. Serve the deployed site over **HTTPS** only.
+
+**How access is checked** (`services/auth.py`), on every page load:
+
+- The provider's ID token is verified by Streamlit, and its claims are kept in a signed,
+  HTTP-only cookie for up to 30 days.
+- Google accounts must have a verified email and the Workspace domain; Microsoft accounts must
+  come from Bright Sky's tenant. Other providers are refused.
+- The email must be on `allowed_emails` or in `allowed_domains`. Removing someone from the list
+  locks them out immediately, even while their cookie is still valid.
+- The first account to sign in with an email is linked to it (`users` table). A different
+  account presenting the same email later, such as a deleted and recreated account, is refused.
+  To allow it, call `Storage().forget_user(email)`.
+
+Refused sign-ins are logged on the server with the reason.
+
+### Tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+Tests use a temporary SQLite database. To run them against Postgres, set `TEST_DATABASE_URL`
+to an **empty test database**: the tests drop the app's tables first.
+
 ### Run
 
 ```bash
@@ -136,12 +221,17 @@ Then open http://localhost:8501.
 ├── app.py                       # Streamlit UI and pipeline orchestration
 ├── services/
 │   ├── api_keys.py              # Reads the company's Gemini/Tavily keys from the deployment
+│   ├── auth.py                  # Who may sign in (allowlist, Google domain, Microsoft tenant)
 │   ├── document_service.py      # Job description extraction (PDF, DOCX)
 │   ├── gemini_service.py        # Role analysis and search-query generation
 │   ├── search_service.py        # Parallel Tavily search (ddgs fallback), URL cleanup, merging
 │   ├── candidate_service.py     # Candidate extraction (facts / inferences / unknowns)
-│   └── ranking_service.py       # Fixed-rule scoring and score explanations
+│   ├── candidate_identity.py    # Stable candidate IDs across searches
+│   ├── ranking_service.py       # Fixed-rule scoring and score explanations
+│   └── storage.py               # Searches, candidates and feedback (Supabase Postgres or SQLite)
+├── tests/                       # pytest suite
 ├── requirements.txt
+├── requirements-dev.txt
 ├── DESIGN.md                    # Front-end and architecture design (in progress)
 └── README.md
 ```

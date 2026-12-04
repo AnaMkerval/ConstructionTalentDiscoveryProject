@@ -1,3 +1,5 @@
+import logging
+import os
 from html import escape
 
 import streamlit as st
@@ -9,6 +11,9 @@ from services.gemini_service import (
 from services.search_service import search_public_web
 from services.candidate_service import MAX_CANDIDATES, extract_candidates
 from services.ranking_service import rank_candidates
+from services.candidate_identity import assign_candidate_ids
+from services.storage import Storage
+from services.auth import AccessPolicy, check_access
 from services.api_keys import (
     GEMINI_KEY_NAME,
     MissingApiKeyError,
@@ -22,6 +27,8 @@ from services.document_service import (
     extract_document_text
 )
 
+
+logger = logging.getLogger(__name__)
 
 BRIGHT_SKY_SITE = "https://www.brightskyrecruiting.com"
 BRIGHT_SKY_LINKEDIN = "https://www.linkedin.com/company/bright-sky-recruiting/"
@@ -60,7 +67,8 @@ STYLES = """
     --bs-muted: #5B5F7A;
     --bs-line: #E3E6EE;
     --bs-paper: #FBFAF7;
-    --bs-display: "Plus Jakarta Sans", "Inter", sans-serif;
+    /* System fonts only: no font files are fetched from third parties. */
+    --bs-display: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
 /* Page frame */
@@ -177,7 +185,16 @@ div[class*="st-key-cand_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30p
 .bs-credit strong { color: #fff; }
 .bs-credit .dot { color: var(--bs-orange); }
 
+.bs-privacy {
+    max-width: 1120px; margin: 2.5rem auto 0; padding-top: 1.5rem;
+    border-top: 1px solid rgba(255,255,255,.14);
+}
+.bs-privacy ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem 2.5rem; }
+.bs-privacy li { font-size: .85rem; line-height: 1.55; color: #C9CBE6; margin: 0; }
+.bs-privacy li b { color: #fff; font-weight: 600; }
+
 @media (max-width: 760px) {
+    .bs-privacy ul { grid-template-columns: 1fr; }
     .bs-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .bs-footer-grid { grid-template-columns: 1fr; }
 }
@@ -190,20 +207,46 @@ st.html(STYLES)
 if "candidates" not in st.session_state:
     st.session_state.candidates = []
 
-if "feedback" not in st.session_state:
-    st.session_state.feedback = {}
-
 if "document" not in st.session_state:
     # {"file_id", "name", "method", "page_count", "truncated"}
     st.session_state.document = None
 
 
-def candidate_key(candidate, index):
-    return (
-        candidate.get("name", "candidate")
-        + "_"
-        + str(index)
-    )
+DECISION_LABELS = {
+    "saved": "Saved",
+    "relevant": "Relevant",
+    "not_relevant": "Not relevant",
+}
+
+
+@st.cache_resource(show_spinner=False)
+def get_storage():
+    return Storage()
+
+
+storage = get_storage()
+
+
+def record_feedback(candidate_id, decision):
+    """Toggle a decision for the current search and store it."""
+
+    search_id = st.session_state.search_id
+    if not search_id:
+        st.toast("This search wasn't saved, so choices can't be recorded.", icon=":material/error:")
+        return
+
+    try:
+        if st.session_state.feedback.get(candidate_id) == decision:
+            storage.clear_feedback(user, search_id, candidate_id)
+            st.session_state.feedback.pop(candidate_id, None)
+        else:
+            storage.set_feedback(user, search_id, candidate_id, decision)
+            st.session_state.feedback[candidate_id] = decision
+    except Exception:
+        st.toast("Couldn't save that choice. Please try again.", icon=":material/error:")
+        return
+
+    st.session_state.saved_count = None
 
 
 def safe_url(url):
@@ -253,15 +296,17 @@ def render_items(items, mark_class, mark, title_field="", body_field="", link_la
     st.html("".join(rows))
 
 
-def render_candidate(candidate, index, show_buttons=True):
+def render_candidate(candidate, index, show_buttons=True, decision=None):
 
     name = candidate.get("name", "Unnamed candidate")
     score = candidate.get("match_score", 0) or 0
-    feedback_key = candidate_key(candidate, index)
-    current_feedback = st.session_state.feedback.get(feedback_key)
+    cid = candidate.get("id") or f"idx{index}"
+    if decision is None:
+        decision = st.session_state.feedback.get(cid)
+    current_feedback = DECISION_LABELS.get(decision)
     sources = candidate.get("sources", []) or []
 
-    with st.container(key=f"cand_{index}_{'list' if show_buttons else 'saved'}"):
+    with st.container(key=f"cand_{cid}_{'list' if show_buttons else 'saved'}"):
 
         tags = []
         if candidate.get("location"):
@@ -349,39 +394,79 @@ def render_candidate(candidate, index, show_buttons=True):
 
         if show_buttons:
             choices = [
-                ("Saved", "Save", ":material/bookmark:", "save"),
-                ("Relevant", "Relevant", ":material/thumb_up:", "relevant"),
-                ("Not relevant", "Not relevant", ":material/thumb_down:", "irrelevant"),
+                ("saved", "Saved" if decision == "saved" else "Save", ":material/bookmark:", "save"),
+                ("relevant", "Relevant", ":material/thumb_up:", "relevant"),
+                ("not_relevant", "Not relevant", ":material/thumb_down:", "irrelevant"),
             ]
             columns = st.columns([1, 1, 1, 2])
             for column, (value, label, icon, prefix) in zip(columns, choices):
                 with column:
                     if st.button(
                         label,
-                        key=f"{prefix}_{feedback_key}",
+                        key=f"{prefix}_{cid}",
                         icon=icon,
-                        type="primary" if current_feedback == value else "secondary",
+                        type="primary" if decision == value else "secondary",
+                        help="Click again to undo" if decision == value else None,
                         width="stretch"
                     ):
-                        st.session_state.feedback[feedback_key] = value
+                        record_feedback(cid, value)
                         st.rerun()
 
 
-@st.dialog("Saved candidates", width="large")
+def search_label(search):
+    title = (search.get("title") or "").strip()
+    if not title:
+        first_line = (search.get("role_description") or "").strip().splitlines()
+        title = first_line[0] if first_line else "Search"
+    if len(title) > 70:
+        title = title[:67].rstrip() + "…"
+    location = (search.get("location") or "").strip()
+    searched_at = search.get("searched_at")
+    when = f"{searched_at:%b} {searched_at.day}, {searched_at.year}" if searched_at else ""
+    return " · ".join(part for part in (title, location, when) if part)
+
+
+@st.dialog("Saved candidates", width="large", on_dismiss="rerun")
 def show_saved_candidates():
 
-    saved_candidates = [
-        (index, candidate)
-        for index, candidate in enumerate(st.session_state.candidates)
-        if st.session_state.feedback.get(candidate_key(candidate, index)) == "Saved"
-    ]
+    try:
+        saved = storage.saved_candidates(user)
+    except Exception:
+        st.error("Couldn't load saved candidates. Please try again.")
+        return
 
-    if not saved_candidates:
+    if not saved:
         st.info("You have not saved any candidates yet.")
         return
 
-    for index, candidate in saved_candidates:
-        render_candidate(candidate, index, show_buttons=False)
+    st.caption(f"{len(saved)} saved, from every search you've run. Most recent first.")
+
+    for index, entry in enumerate(saved):
+        candidate = entry["candidate"]
+        render_candidate(candidate, index, show_buttons=False, decision="saved")
+
+        searches_text = "; ".join(search_label(search) for search in entry["saved_from"])
+        info_column, remove_column = st.columns([4, 1], vertical_alignment="center")
+        with info_column:
+            st.caption(f":material/history: Saved from: {searches_text}")
+        with remove_column:
+            if st.button(
+                "Remove",
+                key=f"unsave_{candidate.get('id', index)}",
+                icon=":material/bookmark_remove:",
+                width="stretch"
+            ):
+                try:
+                    storage.unsave(user, candidate.get("id"))
+                    st.session_state.feedback = {
+                        cid: decision
+                        for cid, decision in st.session_state.feedback.items()
+                        if not (cid == candidate.get("id") and decision == "saved")
+                    }
+                    st.session_state.saved_count = None
+                except Exception:
+                    st.toast("Couldn't remove that candidate. Please try again.", icon=":material/error:")
+                st.rerun(scope="fragment")
 
 
 def is_invalid_key_error(error):
@@ -425,6 +510,21 @@ def render_footer():
               <ul>{team_items}</ul>
             </div>
           </div>
+          <section class="bs-privacy" aria-labelledby="bs-privacy-title">
+            <h4 id="bs-privacy-title">Privacy</h4>
+            <ul>
+              <li><b>Your data.</b> Your searches, the candidates they found and your
+                  feedback are stored under your work email. Other recruiters can't see them.</li>
+              <li><b>Cookies.</b> One sign-in cookie (up to 30 days) and one security cookie,
+                  both essential. No tracking, advertising or usage statistics.</li>
+              <li><b>Processing.</b> Role descriptions and public web pages are sent to Google
+                  Gemini and to a web search service (Tavily or DuckDuckGo) to find and
+                  summarize candidates.</li>
+              <li><b>Candidates.</b> Candidate details come from public sources. To have a
+                  person's information removed, contact Bright Sky Recruiting at
+                  <a href="tel:+18583650463">858-365-0463</a>.</li>
+            </ul>
+          </section>
           <div class="bs-credit">
             <span>Created for <strong>Bright Sky Recruiting</strong> by <strong>SDSU AI Club Team</strong></span>
             <span>A research assistant, not a decision maker <span class="dot">●</span> verify every result</span>
@@ -434,31 +534,211 @@ def render_footer():
     )
 
 
-# ---------------------------------------------------------------- Nav
+# ---------------------------------------------------------------- Sign-in
 
-saved_count = sum(
-    1 for feedback in st.session_state.feedback.values() if feedback == "Saved"
-)
+PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
 
-nav_left, nav_right = st.columns([3, 1], vertical_alignment="center")
 
-with nav_left:
+def secrets_section(name):
+    try:
+        return st.secrets.get(name)
+    except Exception:
+        # No secrets file at all.
+        return None
+
+
+def auth_providers():
+    """st.login providers set up in secrets: None for a single unnamed one."""
+
+    auth = secrets_section("auth")
+    if not auth:
+        return []
+
+    providers = [None] if auth.get("client_id") else []
+    for name, section in auth.items():
+        if hasattr(section, "get") and section.get("client_id"):
+            providers.append(name)
+    return providers
+
+
+def render_wordmark():
     st.html(
-        f"""
+        """
         <div class="bs-nav">
           <div class="bs-word">Construction <span>Talent Discovery</span></div>
         </div>
         """
     )
 
+
+def gate_page(eyebrow, heading_html, lede):
+    """A full page shown instead of the app (sign-in, access denied, setup)."""
+
+    render_wordmark()
+    st.html(
+        f"""
+        <section class="bs-hero">
+          <div class="bs-eyebrow">{escape(eyebrow)}</div>
+          <h1>{heading_html}</h1>
+          <p class="lede">{escape(lede)}</p>
+        </section>
+        """
+    )
+
+
+def stop_with_footer():
+    render_footer()
+    st.stop()
+
+
+def sign_in_page(providers):
+    gate_page(
+        "Bright Sky Recruiting",
+        "Sign in to find the builders behind the <em>projects.</em>",
+        "Use your Bright Sky work account. Your searches and saved candidates "
+        "are kept under your account and only you can see them."
+    )
+    with st.container(key="find_button", horizontal=True):
+        for provider in providers:
+            label = PROVIDER_LABELS.get(provider, (provider or "").title())
+            if st.button(
+                f"Sign in with {label}" if label else "Sign in",
+                key=f"login_{provider or 'default'}",
+                type="primary",
+                icon=":material/login:"
+            ):
+                if provider:
+                    st.login(provider)
+                else:
+                    st.login()
+    st.caption(
+        "Signing in sets one essential cookie that keeps you signed in for up to 30 days. "
+        "No tracking or advertising cookies are used."
+    )
+    stop_with_footer()
+
+
+def access_denied_page(email):
+    gate_page(
+        "Access denied",
+        "This account can't use <em>this app.</em>",
+        f"{email or 'The account you signed in with'} isn't allowed. Sign in with your "
+        "Bright Sky work account, or ask your administrator to add you."
+    )
+    if st.button("Sign out and try another account", icon=":material/logout:", type="primary"):
+        st.logout()
+    stop_with_footer()
+
+
+def setup_needed_page():
+    gate_page(
+        "Setup needed",
+        "Sign-in isn't <em>set up yet.</em>",
+        "The site administrator needs to add the [auth] and [access] sections to the "
+        "deployment's secrets. See the README."
+    )
+    stop_with_footer()
+
+
+def require_user():
+    """The signed-in, allowed recruiter's email. Stops the page otherwise.
+
+    Runs on every rerun, so allowlist changes apply immediately.
+    """
+
+    providers = auth_providers()
+
+    if not providers:
+        # Local development only: never set DEV_USER_EMAIL on a deployment.
+        dev_user = os.getenv("DEV_USER_EMAIL", "").strip().lower()
+        if dev_user:
+            return dev_user, False
+        setup_needed_page()
+
+    if not st.user.is_logged_in:
+        sign_in_page(providers)
+
+    decision = check_access(
+        st.user.to_dict(),
+        AccessPolicy.from_config(secrets_section("access"))
+    )
+
+    if not decision.allowed:
+        logger.warning("Sign-in refused for %s: %s", decision.email or "unknown", decision.reason)
+        access_denied_page(decision.email)
+
+    identity = (decision.email, decision.issuer, decision.subject)
+    if st.session_state.get("bound_identity") != identity:
+        try:
+            same_account = storage.record_sign_in(
+                decision.email, issuer=decision.issuer, subject=decision.subject
+            )
+        except Exception:
+            logger.exception("Couldn't record sign-in")
+            st.error("Couldn't check your account. Refresh the page to try again.")
+            st.stop()
+        if not same_account:
+            logger.warning("Sign-in refused for %s: a different account is linked to this email",
+                           decision.email)
+            access_denied_page(decision.email)
+        st.session_state.bound_identity = identity
+
+    return decision.email, True
+
+
+user, signed_in = require_user()
+
+
+if st.session_state.get("session_user") != user:
+    # New session, or a different user: reopen this user's most recent search.
+    st.session_state.session_user = user
+    st.session_state.search_id = None
+    st.session_state.candidates = []
+    st.session_state.feedback = {}
+    st.session_state.saved_count = None
+    try:
+        latest = storage.latest_search(user)
+    except Exception:
+        latest = None
+    if latest:
+        st.session_state.search_id = latest["id"]
+        st.session_state.candidates = latest["candidates"]
+        st.session_state.feedback = storage.feedback_for_search(user, latest["id"])
+
+
+# ---------------------------------------------------------------- Nav
+
+if st.session_state.saved_count is None:
+    try:
+        st.session_state.saved_count = storage.saved_count(user)
+    except Exception:
+        st.session_state.saved_count = 0
+
+saved_count = st.session_state.saved_count
+
+nav_left, nav_right = st.columns([2, 1], vertical_alignment="center")
+
+with nav_left:
+    render_wordmark()
+
 with nav_right:
-    with st.container(key="nav_saved"):
+    with st.container(key="nav_saved", horizontal=True, horizontal_alignment="right"):
         if st.button(
             f"Saved ({saved_count})",
             icon=":material/bookmarks:",
             type="secondary"
         ):
             show_saved_candidates()
+
+        with st.popover("Account", icon=":material/account_circle:", help=user):
+            if signed_in:
+                st.caption("Signed in as")
+                st.markdown(f"**{escape(user)}**")
+                if st.button("Sign out", icon=":material/logout:", width="stretch"):
+                    st.logout()
+            else:
+                st.caption("Local development: sign-in is off")
+                st.markdown(f"**{escape(user)}**")
 
 
 # ---------------------------------------------------------------- Hero
@@ -659,10 +939,10 @@ with st.container(key="search_panel"):
                     )
 
                     st.write("Scoring and ranking…")
-                    candidates = rank_candidates(
+                    candidates = assign_candidate_ids(rank_candidates(
                         candidates,
                         role_requirements
-                    )[:MAX_CANDIDATES]
+                    ))[:MAX_CANDIDATES]
 
                     status.update(
                         label=f"Search complete: {len(candidates)} possible candidates",
@@ -673,6 +953,26 @@ with st.container(key="search_panel"):
                 st.session_state.candidates = candidates
                 st.session_state.feedback = {}
                 st.session_state.used_fallback = used_fallback
+
+                try:
+                    st.session_state.search_id = storage.create_search(
+                        user,
+                        title=" ".join(
+                            str(role_requirements.get(field) or "").strip()
+                            for field in ("seniority", "role_family")
+                        ).strip(),
+                        role_description=search_description,
+                        location=location.strip() or str(role_requirements.get("location") or ""),
+                        requirements=role_requirements,
+                        ranked_candidates=candidates,
+                    )
+                except Exception:
+                    st.session_state.search_id = None
+                    st.warning(
+                        "Results are shown, but this search couldn't be stored, so "
+                        "Save and feedback won't be kept. Try the search again.",
+                        icon=":material/cloud_off:"
+                    )
 
             except MissingApiKeyError:
 
