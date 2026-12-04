@@ -253,6 +253,18 @@ network error.
   root-level secrets as environment variables). Without a Gemini key the page shows a setup
   message and disables search. **OPEN:** Bright Sky to create the accounts (both have free tiers)
   and decide on a spending limit.
+- **Search strategy:** searches look for people, not job ads. Title, skill and adjacent-title
+  queries run on public LinkedIn profiles (`include_domains=["linkedin.com/in"]`; `site:` for
+  DuckDuckGo), which name a real person with title, employer and location. Project, company and
+  evidence queries run on the open web for project news, team pages, promotions and awards. Job
+  boards and staffing sites are excluded, and any page whose link or title looks like a job ad,
+  careers or salary page is dropped (`search_service.is_job_posting`). Profile searches get the
+  biggest share of the 40 pages Gemini reads (`candidate_service.SOURCES_PER_CATEGORY`), and up
+  to 12 candidates are returned. Before this, nearly every result was a job posting and searches
+  returned 0 candidates. **OPEN:** confirm with Bright Sky that using public LinkedIn profile
+  snippets from a search engine is acceptable to them.
+- **Gemini reliability:** Gemini often returns 503 "high demand". Calls retry with backoff, then
+  try `GEMINI_FALLBACK_MODELS` in order. Bad-key and bad-request errors fail at once.
 - **Privacy:** data about real people is collected, so set a retention policy and offer
   delete-on-request (CCPA applies to California residents).
 - **Accessibility:** WCAG AA contrast, keyboard navigation, and no information conveyed by color
