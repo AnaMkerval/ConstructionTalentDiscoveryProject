@@ -120,3 +120,11 @@ def test_dev_user_works_only_without_auth(db_url, monkeypatch):
     # With [auth] configured, DEV_USER_EMAIL is ignored.
     at = run(user={"is_logged_in": False}, secrets={"auth": AUTH, "access": ACCESS})
     assert labels(at) == ["Sign in with Google"]
+
+
+def test_privacy_notice_is_shown_before_sign_in(db_url):
+    at = run(user={"is_logged_in": False}, secrets={"auth": AUTH, "access": ACCESS})
+    text = page_text(at)
+    assert "bs-privacy" in text
+    assert "One sign-in cookie" in text
+    assert "Gemini" in text
