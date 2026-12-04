@@ -172,6 +172,10 @@ This tool collects information about real people from public sources.
 2. Keep secrets out of commits.
 3. Open a pull request and ask at least one teammate to review it.
 
+### Contributors
+
+- **AnaMkerval** ([@AnaMkerval](https://github.com/AnaMkerval)): worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback
+
 ## License
 
 _TODO: choose a license with the team and Bright Sky Recruiting, or mark the repo proprietary._
