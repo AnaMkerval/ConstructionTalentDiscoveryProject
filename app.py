@@ -67,7 +67,8 @@ STYLES = """
     --bs-muted: #5B5F7A;
     --bs-line: #E3E6EE;
     --bs-paper: #FBFAF7;
-    --bs-display: "Plus Jakarta Sans", "Inter", sans-serif;
+    /* System fonts only: no font files are fetched from third parties. */
+    --bs-display: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
 /* Page frame */
@@ -184,7 +185,16 @@ div[class*="st-key-cand_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30p
 .bs-credit strong { color: #fff; }
 .bs-credit .dot { color: var(--bs-orange); }
 
+.bs-privacy {
+    max-width: 1120px; margin: 2.5rem auto 0; padding-top: 1.5rem;
+    border-top: 1px solid rgba(255,255,255,.14);
+}
+.bs-privacy ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem 2.5rem; }
+.bs-privacy li { font-size: .85rem; line-height: 1.55; color: #C9CBE6; margin: 0; }
+.bs-privacy li b { color: #fff; font-weight: 600; }
+
 @media (max-width: 760px) {
+    .bs-privacy ul { grid-template-columns: 1fr; }
     .bs-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .bs-footer-grid { grid-template-columns: 1fr; }
 }
@@ -500,6 +510,21 @@ def render_footer():
               <ul>{team_items}</ul>
             </div>
           </div>
+          <section class="bs-privacy" aria-labelledby="bs-privacy-title">
+            <h4 id="bs-privacy-title">Privacy</h4>
+            <ul>
+              <li><b>Your data.</b> Your searches, the candidates they found and your
+                  feedback are stored under your work email. Other recruiters can't see them.</li>
+              <li><b>Cookies.</b> One sign-in cookie (up to 30 days) and one security cookie,
+                  both essential. No tracking, advertising or usage statistics.</li>
+              <li><b>Processing.</b> Role descriptions and public web pages are sent to Google
+                  Gemini and to a web search service (Tavily or DuckDuckGo) to find and
+                  summarize candidates.</li>
+              <li><b>Candidates.</b> Candidate details come from public sources. To have a
+                  person's information removed, contact Bright Sky Recruiting at
+                  <a href="tel:+18583650463">858-365-0463</a>.</li>
+            </ul>
+          </section>
           <div class="bs-credit">
             <span>Created for <strong>Bright Sky Recruiting</strong> by <strong>SDSU AI Club Team</strong></span>
             <span>A research assistant, not a decision maker <span class="dot">●</span> verify every result</span>
