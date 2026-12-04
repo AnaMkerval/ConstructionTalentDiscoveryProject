@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 import os
 from urllib.parse import urlsplit, urlunsplit
 
@@ -58,7 +59,12 @@ SOURCES_PER_CATEGORY = {
 
 SOURCE_CATEGORIES = list(SOURCES_PER_CATEGORY)
 
+# Candidates shown after ranking.
 MAX_CANDIDATES = 12
+
+# Gemini reads the sources in this many parallel batches (see extract_candidates).
+EXTRACTION_BATCHES = 4
+CANDIDATES_PER_BATCH = 5
 
 
 def normalize_source_url(url: str) -> str:
@@ -138,16 +144,13 @@ def select_sources(
     return selected
 
 
-def extract_candidates(
+def extract_from_batch(
     role_requirements: dict,
-    web_results: list[dict]
+    selected_sources: list[dict],
+    api_key: str,
+    max_candidates: int
 ) -> list[dict]:
-
-    api_key = require_gemini_key()
-
-    selected_sources = select_sources(
-        web_results
-    )
+    """Ask Gemini for candidates found in one batch of sources."""
 
     allowed_source_urls = {
         normalize_source_url(result.get("url", "")): str(
@@ -245,7 +248,7 @@ Important rules:
 13. Every verified fact must include evidence and an exact source URL
     copied from the sources above.
 14. Use only URLs provided above.
-15. Return up to {MAX_CANDIDATES} possible candidates, strongest matches first.
+15. Return up to {max_candidates} possible candidates, strongest matches first.
 16. Return JSON only.
 """
 
@@ -393,4 +396,92 @@ Important rules:
         f"{len(cleaned_candidates)}"
     )
 
-    return cleaned_candidates[:MAX_CANDIDATES]
+    return cleaned_candidates[:max_candidates]
+
+
+def merge_candidate(existing: dict, duplicate: dict) -> None:
+    """Add facts and sources from a duplicate of the same person."""
+
+    known_claims = {
+        str(fact.get("claim", "")).strip().lower()
+        for fact in existing.get("verified_facts", [])
+    }
+
+    for fact in duplicate.get("verified_facts", []):
+        claim = str(fact.get("claim", "")).strip().lower()
+        if claim and claim not in known_claims:
+            known_claims.add(claim)
+            existing.setdefault("verified_facts", []).append(fact)
+
+    for source in duplicate.get("sources", []):
+        if source not in existing.setdefault("sources", []):
+            existing["sources"].append(source)
+
+
+def extract_candidates(
+    role_requirements: dict,
+    web_results: list[dict]
+) -> list[dict]:
+    """Find candidates in the web results.
+
+    The sources are split into batches that Gemini reads at the same time.
+    One long answer for all sources took 20-45 seconds; parallel batches
+    take a few seconds. People found in more than one batch are merged.
+    """
+
+    api_key = require_gemini_key()
+
+    selected_sources = select_sources(web_results)
+
+    if not selected_sources:
+        return []
+
+    batch_count = min(EXTRACTION_BATCHES, len(selected_sources))
+    batches = [
+        selected_sources[index::batch_count]
+        for index in range(batch_count)
+    ]
+
+    results = []
+    errors = []
+
+    # Slow Gemini calls get a backup request inside generate_json, so no
+    # batch holds up the others for long.
+    with ThreadPoolExecutor(max_workers=batch_count) as executor:
+        futures = [
+            executor.submit(
+                extract_from_batch,
+                role_requirements,
+                batch,
+                api_key,
+                CANDIDATES_PER_BATCH
+            )
+            for batch in batches
+        ]
+
+        for future in futures:
+            try:
+                results.append(future.result())
+            except Exception as error:
+                errors.append(error)
+
+    # If every batch failed (bad key, Gemini down), report it. If only some
+    # failed, keep what the others found.
+    if errors and not results:
+        raise errors[0]
+
+    if errors:
+        print(f"{len(errors)} of {batch_count} extraction batches failed.")
+
+    merged = {}
+
+    for batch_candidates in results:
+        for candidate in batch_candidates:
+            name_key = " ".join(str(candidate.get("name", "")).lower().split())
+
+            if name_key in merged:
+                merge_candidate(merged[name_key], candidate)
+            else:
+                merged[name_key] = candidate
+
+    return list(merged.values())

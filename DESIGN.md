@@ -263,8 +263,14 @@ network error.
   to 12 candidates are returned. Before this, nearly every result was a job posting and searches
   returned 0 candidates. **OPEN:** confirm with Bright Sky that using public LinkedIn profile
   snippets from a search engine is acceptable to them.
-- **Gemini reliability:** Gemini often returns 503 "high demand". Calls retry with backoff, then
-  try `GEMINI_FALLBACK_MODELS` in order. Bad-key and bad-request errors fail at once.
+- **Gemini reliability and speed:** the main model is often overloaded (503, or answers after
+  15-20s+). Each call retries once, then tries `GEMINI_FALLBACK_MODELS` in order; 404 (retired
+  model) also moves on. If a call hasn't answered in 8s, a backup request goes to the next model
+  and the first answer wins. A model that failed or was slow is skipped for 5 minutes. Calls time
+  out after 30s. Bad-key and bad-request errors fail at once.
+- **Search speed:** candidate extraction runs as 4 parallel Gemini calls on batches of sources
+  (one long call took 20-45s), and web searches run 10 at a time. A search went from about 67s
+  to about 20-30s with Tavily.
 - **Privacy:** data about real people is collected, so set a retention policy and offer
   delete-on-request (CCPA applies to California residents).
 - **Accessibility:** WCAG AA contrast, keyboard navigation, and no information conveyed by color

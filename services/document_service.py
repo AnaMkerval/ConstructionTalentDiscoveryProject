@@ -30,7 +30,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from services.api_keys import gemini_key
-from services.gemini_service import gemini_client, generate
+from services.gemini_service import gemini_client, generate_with_backup
 
 
 load_dotenv()
@@ -111,7 +111,7 @@ def _extract_with_gemini(pdf_bytes: bytes) -> str:
 
     client = gemini_client(api_key)
 
-    response = generate(
+    response = generate_with_backup(
         client,
         [
             types.Part.from_bytes(

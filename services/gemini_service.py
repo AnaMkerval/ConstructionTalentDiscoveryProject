@@ -1,5 +1,7 @@
 import json
 import os
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from dotenv import load_dotenv
 from google import genai
@@ -17,14 +19,20 @@ MODEL_NAME = os.getenv(
 )
 
 
-# Gemini often answers 503 "high demand" or 429 for a few seconds at a time.
-# Retry those with backoff (about 2s, then 4s) instead of failing the search.
+# Gemini often answers 503 "high demand" or 429. Retry once after a short
+# pause, then move on to a fallback model rather than waiting longer.
 GEMINI_RETRY = types.HttpRetryOptions(
-    attempts=3,
-    initial_delay=2,
-    max_delay=20,
+    attempts=2,
+    initial_delay=1,
+    max_delay=5,
     http_status_codes=[429, 500, 502, 503, 504]
 )
+
+# A model that was overloaded is skipped for this long, so later calls go
+# straight to a model that works instead of waiting through retries again.
+OVERLOADED_SKIP_SECONDS = 300
+GEMINI_TIMEOUT_MS = 30_000
+overloaded_until: dict[str, float] = {}
 
 
 # Models to try, in order, when the main model stays overloaded after retries.
@@ -32,19 +40,43 @@ FALLBACK_MODELS = [
     model.strip()
     for model in os.getenv(
         "GEMINI_FALLBACK_MODELS",
-        "gemini-3.1-flash-lite,gemini-2.5-flash"
+        "gemini-3.1-flash-lite,gemini-3.5-flash"
     ).split(",")
     if model.strip() and model.strip() != MODEL_NAME
 ]
 
 TEMPORARY_ERROR_CODES = {429, 500, 502, 503, 504}
 
+# 404 means Google retired or doesn't offer that model to this key. Move on
+# to the next model rather than failing the search.
+SKIP_MODEL_ERROR_CODES = TEMPORARY_ERROR_CODES | {404}
 
-def generate(client: genai.Client, contents, config):
-    """generate_content with the main model, then each fallback model if
-    Gemini is overloaded. Other errors (bad key, bad request) raise at once."""
 
-    models = [MODEL_NAME, *FALLBACK_MODELS]
+def available_models() -> list[str]:
+    """Models to try, in order, leaving out ones that were recently overloaded."""
+
+    all_models = [MODEL_NAME, *FALLBACK_MODELS]
+    now = time.time()
+
+    return [
+        model for model in all_models
+        if overloaded_until.get(model, 0) <= now
+    ] or all_models
+
+
+def generate(
+    client: genai.Client,
+    contents,
+    config,
+    models: list[str] | None = None
+):
+    """generate_content with each model in turn until one answers.
+
+    Overloaded (429/5xx), timed-out or dropped requests move on to the next
+    model. Other errors (bad key, bad request) raise at once.
+    """
+
+    models = models or available_models()
 
     for index, model in enumerate(models):
         try:
@@ -53,13 +85,67 @@ def generate(client: genai.Client, contents, config):
                 contents=contents,
                 config=config
             )
-        except errors.APIError as error:
+        except Exception as error:
             if (
-                error.code not in TEMPORARY_ERROR_CODES
-                or index == len(models) - 1
+                isinstance(error, errors.APIError)
+                and error.code not in SKIP_MODEL_ERROR_CODES
             ):
                 raise
-            print(f"Gemini model {model} unavailable ({error.code}), trying {models[index + 1]}")
+            overloaded_until[model] = time.time() + OVERLOADED_SKIP_SECONDS
+            if index == len(models) - 1:
+                raise
+            print(f"Gemini model {model} unavailable ({type(error).__name__}), trying {models[index + 1]}")
+
+
+# Most Gemini calls answer in 2-8 seconds, but an overloaded model can take
+# 15-20+ seconds, or fail after that long. If a call hasn't answered by then,
+# send the same request to a fallback model and use whichever answers first.
+BACKUP_REQUEST_AFTER_SECONDS = 8
+
+# Shared threads for these calls. A slow request that lost the race keeps
+# running here in the background instead of holding up the search.
+gemini_pool = ThreadPoolExecutor(max_workers=32)
+
+
+def first_success(futures: list):
+    """Result of the first future to succeed, or the last error if all fail."""
+
+    pending = set(futures)
+    last_error = None
+
+    while pending:
+        done, pending = wait(pending, return_when=FIRST_COMPLETED)
+
+        for future in done:
+            try:
+                return future.result()
+            except Exception as error:
+                last_error = error
+
+    raise last_error
+
+
+def generate_with_backup(client: genai.Client, contents, config):
+    """generate(), plus a backup request to a different model if it's slow."""
+
+    models = available_models()
+    primary = gemini_pool.submit(generate, client, contents, config, models)
+
+    if len(models) < 2:
+        return primary.result()
+
+    done, _ = wait([primary], timeout=BACKUP_REQUEST_AFTER_SECONDS)
+
+    if done:
+        return primary.result()
+
+    # That model is struggling: skip it for a while, like an error would, and
+    # ask the next model in line.
+    print(f"Gemini model {models[0]} is slow, sending a backup request to {models[1]}.")
+    overloaded_until[models[0]] = time.time() + OVERLOADED_SKIP_SECONDS
+    backup = gemini_pool.submit(generate, client, contents, config, models[1:])
+
+    return first_success([primary, backup])
 
 
 JSON_ATTEMPTS = 2
@@ -87,7 +173,7 @@ def generate_json(
 
     for attempt in range(JSON_ATTEMPTS):
 
-        response = generate(client, prompt, config)
+        response = generate_with_backup(client, prompt, config)
         text = response.text or ""
 
         try:
@@ -114,7 +200,11 @@ def gemini_client(api_key: str) -> genai.Client:
 
     return genai.Client(
         api_key=api_key,
-        http_options=types.HttpOptions(retry_options=GEMINI_RETRY)
+        http_options=types.HttpOptions(
+            retry_options=GEMINI_RETRY,
+            # Give up on a hung request after 30 seconds (value is in ms).
+            timeout=GEMINI_TIMEOUT_MS
+        )
     )
 
 

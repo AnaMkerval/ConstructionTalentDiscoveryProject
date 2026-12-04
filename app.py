@@ -7,7 +7,7 @@ from services.gemini_service import (
     generate_search_queries
 )
 from services.search_service import search_public_web
-from services.candidate_service import extract_candidates
+from services.candidate_service import MAX_CANDIDATES, extract_candidates
 from services.ranking_service import rank_candidates
 from services.api_keys import (
     GEMINI_KEY_NAME,
@@ -659,7 +659,10 @@ with st.container(key="search_panel"):
                     )
 
                     st.write("Scoring and ranking…")
-                    candidates = rank_candidates(candidates, role_requirements)
+                    candidates = rank_candidates(
+                        candidates,
+                        role_requirements
+                    )[:MAX_CANDIDATES]
 
                     status.update(
                         label=f"Search complete: {len(candidates)} possible candidates",

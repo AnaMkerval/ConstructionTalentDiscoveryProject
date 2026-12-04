@@ -92,7 +92,7 @@ cp .env.example .env               # then fill in your keys
 | `GEMINI_API_KEY` |   yes    | Google Gemini API key (company-owned on the deployed site, see below) |
 | `TAVILY_API_KEY` |    no    | Tavily search API key. Recommended: without it, or when a Tavily call fails, the app falls back to DuckDuckGo |
 | `GEMINI_MODEL`   |    no    | Gemini model override (default `gemini-3.5-flash-lite`)   |
-| `GEMINI_FALLBACK_MODELS` | no | Comma-separated models to try when the main one is overloaded (default `gemini-3.1-flash-lite,gemini-2.5-flash`) |
+| `GEMINI_FALLBACK_MODELS` | no | Comma-separated models to try when the main one is overloaded (default `gemini-3.1-flash-lite,gemini-3.5-flash`) |
 
 The DuckDuckGo fallback (`ddgs`) needs no key, but it is unofficial, rate-limited and returns
 only short snippets, so it usually finds fewer candidates. The results page says when it was used.

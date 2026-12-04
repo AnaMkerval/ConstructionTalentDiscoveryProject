@@ -524,8 +524,10 @@ def search_public_web(
     all_results = []
     failed_queries = []
 
+    # Tavily handles 10 at once easily. ddgs calls are capped separately
+    # (DDGS_SLOTS) because DuckDuckGo blocks bursts.
     with ThreadPoolExecutor(
-        max_workers=5
+        max_workers=10
     ) as executor:
 
         future_tasks = {
