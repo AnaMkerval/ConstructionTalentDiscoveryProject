@@ -160,7 +160,7 @@ This tool collects information about real people from public sources.
 
 | Name | GitHub | Role |
 | ---- | ------ | ---- |
-| _TODO_ | [@AnaMkerval](https://github.com/AnaMkerval) | Project setup, role analysis, construction search strategy, ranking, deployment prep |
+| AnaMkerval | [@AnaMkerval](https://github.com/AnaMkerval) | Worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback |
 | _TODO_ | [@Zzznrz](https://github.com/Zzznrz) | Candidate search pipeline and ranking improvements |
 | _TODO_ | [@jakerecharte](https://github.com/jakerecharte) | Front-end design and build, front-end to back-end integration |
 
@@ -171,10 +171,6 @@ This tool collects information about real people from public sources.
 1. Create a branch from `main` (`yourname/short-description`).
 2. Keep secrets out of commits.
 3. Open a pull request and ask at least one teammate to review it.
-
-### Contributors
-
-- **AnaMkerval** ([@AnaMkerval](https://github.com/AnaMkerval)): worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback
 
 ## License
 
