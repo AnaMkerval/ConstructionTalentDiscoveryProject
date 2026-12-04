@@ -8,3 +8,5 @@ python-dotenv
 pypdf
 python-docx
 ddgs
+sqlalchemy>=2.0
+psycopg[binary]>=3.2

@@ -223,3 +223,6 @@ __marimo__/
 _pycache_/
 
 .DS_Store
+
+# Local SQLite database
+data/
