@@ -37,7 +37,7 @@ BRIGHT_SKY_LINKEDIN = "https://www.linkedin.com/company/bright-sky-recruiting/"
 TEAM = [
     {"name": "AnaMkerval", "github": "AnaMkerval", "role": "Role analysis, search strategy and ranking"},
     {"name": "Zzznrz", "github": "Zzznrz", "role": "Candidate search pipeline"},
-    {"name": "Jake Recharte", "github": "jakerecharte", "role": "Front-end design and build"},
+    {"name": "Jake Recharte", "github": "JakeRecharte", "role": "Front-end, saved candidates and sign-in"},
 ]
 
 SCORE_PARTS = [

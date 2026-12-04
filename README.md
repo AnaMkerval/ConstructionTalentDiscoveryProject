@@ -252,15 +252,21 @@ This tool collects information about real people from public sources.
 | ---- | ------ | ---- |
 | AnaMkerval | [@AnaMkerval](https://github.com/AnaMkerval) | Worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback |
 | _TODO_ | [@Zzznrz](https://github.com/Zzznrz) | Candidate search pipeline and ranking improvements |
-| _TODO_ | [@jakerecharte](https://github.com/jakerecharte) | Front-end design and build, front-end to back-end integration |
+| Jake Recharte | [@JakeRecharte](https://github.com/JakeRecharte) | Front-end design and build (Bright Sky brand restyle), job description upload (PDF/DOCX), saved candidates in Supabase/SQLite, recruiter sign-in (Google/Microsoft), privacy notice, design doc |
 
 **Partner:** Bright Sky Recruiting (domain expertise, requirements, recruiter feedback)
 
 ## Contributing
 
 1. Create a branch from `main` (`yourname/short-description`).
-2. Keep secrets out of commits.
-3. Open a pull request and ask at least one teammate to review it.
+2. Keep secrets out of commits: API keys, `DATABASE_URL` and sign-in settings go in `.env` or
+   `.streamlit/secrets.toml` (both gitignored). Only the `.example` templates are committed.
+3. Run the tests before opening a pull request (see [Tests](#tests)). Add tests for changes to
+   `services/storage.py` or `services/auth.py`: they guard who can see whose data.
+4. Open a pull request and ask at least one teammate to review it. For work that builds on an
+   unmerged pull request, open a stacked pull request against that branch and say so in the
+   description.
+5. Add yourself to the [Team](#team) table, and to `TEAM` in `app.py` for the site footer.
 
 ## License
 
