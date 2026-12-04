@@ -9,6 +9,11 @@ from services.gemini_service import (
 from services.search_service import search_public_web
 from services.candidate_service import extract_candidates
 from services.ranking_service import rank_candidates
+from services.api_keys import (
+    GEMINI_KEY_NAME,
+    MissingApiKeyError,
+    gemini_key
+)
 from services.document_service import (
     MAX_FILE_BYTES,
     SUPPORTED_EXTENSIONS,
@@ -379,6 +384,17 @@ def show_saved_candidates():
         render_candidate(candidate, index, show_buttons=False)
 
 
+def is_invalid_key_error(error):
+    message = str(error).lower()
+    return "api key not valid" in message or "api_key_invalid" in message
+
+
+SETUP_MESSAGE = (
+    "Search isn't set up yet: this site has no Gemini API key. "
+    f"The site administrator needs to add {GEMINI_KEY_NAME} to the deployment's secrets."
+)
+
+
 def render_footer():
     team_items = "".join(
         f'<li><a href="https://github.com/{escape(member["github"])}" target="_blank" '
@@ -564,11 +580,17 @@ with st.container(key="search_panel"):
                 height=250
             )
 
+    search_ready = bool(gemini_key())
+
+    if not search_ready:
+        st.error(SETUP_MESSAGE, icon=":material/key_off:")
+
     with st.container(key="find_button"):
         find_clicked = st.button(
             "Find candidates",
             type="primary",
-            icon=":material/travel_explore:"
+            icon=":material/travel_explore:",
+            disabled=not search_ready
         )
 
     if find_clicked:
@@ -621,8 +643,20 @@ with st.container(key="search_panel"):
                     st.write("Searching public sources…")
                     web_results = search_public_web(search_queries)
 
+                    used_fallback = any(
+                        result.get("provider") == "ddgs"
+                        for result in web_results
+                    )
+                    if used_fallback:
+                        st.write(
+                            "Tavily wasn't available, so DuckDuckGo was used instead."
+                        )
+
                     st.write("Pulling out candidates and their evidence…")
-                    candidates = extract_candidates(role_requirements, web_results)
+                    candidates = extract_candidates(
+                        role_requirements,
+                        web_results
+                    )
 
                     st.write("Scoring and ranking…")
                     candidates = rank_candidates(candidates, role_requirements)
@@ -635,10 +669,22 @@ with st.container(key="search_panel"):
 
                 st.session_state.candidates = candidates
                 st.session_state.feedback = {}
+                st.session_state.used_fallback = used_fallback
+
+            except MissingApiKeyError:
+
+                st.error(SETUP_MESSAGE, icon=":material/key_off:")
 
             except Exception as error:
 
-                st.error("The candidate search failed. Please try again.")
+                if is_invalid_key_error(error):
+                    st.error(
+                        "The site's Gemini API key was rejected. The site administrator "
+                        f"needs to check {GEMINI_KEY_NAME} in the deployment's secrets.",
+                        icon=":material/key_off:"
+                    )
+                else:
+                    st.error("The candidate search failed. Please try again.")
 
                 with st.expander("Technical details"):
                     st.code(str(error))
@@ -660,6 +706,14 @@ if st.session_state.candidates:
         </div>
         """
     )
+
+    if st.session_state.get("used_fallback"):
+        st.info(
+            "These results come partly or fully from DuckDuckGo, a backup search "
+            "used when Tavily isn't set up or fails. It returns short snippets, so "
+            "fewer candidates and less evidence may be found.",
+            icon=":material/info:"
+        )
 
     for index, candidate in enumerate(st.session_state.candidates):
         render_candidate(candidate, index, show_buttons=True)

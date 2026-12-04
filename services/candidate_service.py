@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from services.api_keys import require_gemini_key
 from services.gemini_service import MODEL_NAME
 
 
@@ -105,10 +106,7 @@ def extract_candidates(
     web_results: list[dict]
 ) -> list[dict]:
 
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY was not found.")
+    api_key = require_gemini_key()
 
     selected_sources = select_sources(
         web_results

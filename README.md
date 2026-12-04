@@ -37,7 +37,7 @@ Recruiter input (typed role description and/or job PDF/DOCX + location)
 0. extract_document_text    services/document_service.py  PDF via pypdf (Gemini fallback for scans), DOCX via python-docx
 1. analyze_role             services/gemini_service.py    Gemini turns free text into structured requirements
 2. generate_search_queries  services/gemini_service.py    Builds title, project, skill, company, broader and evidence queries
-3. search_public_web        services/search_service.py    Runs up to 30 Tavily searches in parallel, then dedupes and merges
+3. search_public_web        services/search_service.py    Runs up to 30 Tavily searches in parallel (DuckDuckGo fallback), then dedupes and merges
 4. extract_candidates       services/candidate_service.py Gemini pulls candidates and sorts their claims into facts, inferences and unknowns
 5. rank_candidates          services/ranking_service.py   Scores each candidate out of 100 by fixed rules
         │
@@ -61,7 +61,7 @@ Results UI (app.py)
 | --------------- | -------------------------------------------------------------- |
 | UI (current)    | [Streamlit](https://streamlit.io)                              |
 | LLM             | Google Gemini via `google-genai` (model set by `GEMINI_MODEL`) |
-| Web search      | [Tavily](https://tavily.com)                                   |
+| Web search      | [Tavily](https://tavily.com), with [ddgs](https://pypi.org/project/ddgs/) (DuckDuckGo) as a keyless fallback |
 | Language        | Python 3.11+                                                   |
 
 ## Getting started
@@ -70,7 +70,7 @@ Results UI (app.py)
 
 - Python 3.11 or newer
 - A Gemini API key: [Google AI Studio](https://aistudio.google.com/apikey)
-- A Tavily API key: [tavily.com](https://tavily.com)
+- A Tavily API key: [tavily.com](https://tavily.com) (optional but recommended; see below)
 
 ### Setup
 
@@ -89,11 +89,36 @@ cp .env.example .env               # then fill in your keys
 
 | Variable         | Required | Description                                               |
 | ---------------- | :------: | --------------------------------------------------------- |
-| `GEMINI_API_KEY` |   yes    | Google Gemini API key                                     |
-| `TAVILY_API_KEY` |   yes    | Tavily search API key                                     |
+| `GEMINI_API_KEY` |   yes    | Google Gemini API key (company-owned on the deployed site, see below) |
+| `TAVILY_API_KEY` |    no    | Tavily search API key. Recommended: without it, or when a Tavily call fails, the app falls back to DuckDuckGo |
 | `GEMINI_MODEL`   |    no    | Gemini model override (default `gemini-3.5-flash-lite`)   |
 
+The DuckDuckGo fallback (`ddgs`) needs no key, but it is unofficial, rate-limited and returns
+only short snippets, so it usually finds fewer candidates. The results page says when it was used.
+Gemini is still required: the fallback covers web search only.
+
 Never commit `.env` or `.streamlit/secrets.toml`. Both are in `.gitignore`.
+
+### API keys on the deployed site
+
+The site runs on keys from **Gemini and Tavily accounts that Bright Sky owns**, not on any team
+member's personal key. Usage and billing sit with the company, and the site keeps working after
+the team hands it over. Recruiters never see or enter keys.
+
+Set the keys as deployment secrets, never in code. On Streamlit Community Cloud, add them under
+*App settings → Secrets* as top-level entries:
+
+```toml
+GEMINI_API_KEY = "..."
+TAVILY_API_KEY = "..."
+```
+
+On other hosts, set them as environment variables. Locally, put your own test keys in `.env`.
+
+If `GEMINI_API_KEY` is missing, the page says search isn't set up and the search button is
+disabled. If the key is rejected, the error tells the recruiter to contact the site
+administrator. Without `TAVILY_API_KEY`, web search uses DuckDuckGo. Key lookup is in
+`services/api_keys.py`.
 
 ### Run
 
@@ -109,9 +134,10 @@ Then open http://localhost:8501.
 .
 ├── app.py                       # Streamlit UI and pipeline orchestration
 ├── services/
+│   ├── api_keys.py              # Reads the company's Gemini/Tavily keys from the deployment
 │   ├── document_service.py      # Job description extraction (PDF, DOCX)
 │   ├── gemini_service.py        # Role analysis and search-query generation
-│   ├── search_service.py        # Parallel Tavily search, URL cleanup, merging
+│   ├── search_service.py        # Parallel Tavily search (ddgs fallback), URL cleanup, merging
 │   ├── candidate_service.py     # Candidate extraction (facts / inferences / unknowns)
 │   └── ranking_service.py       # Fixed-rule scoring and score explanations
 ├── requirements.txt

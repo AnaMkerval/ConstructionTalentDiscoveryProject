@@ -5,6 +5,8 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from services.api_keys import require_gemini_key
+
 
 load_dotenv()
 
@@ -395,12 +397,7 @@ def analyze_role(
     location: str
 ) -> dict:
 
-    api_key = os.getenv(
-        "GEMINI_API_KEY"
-    )
-
-    if not api_key:
-        raise ValueError("GEMINI_API_KEY was not found.")
+    api_key = require_gemini_key()
 
     client = genai.Client(api_key=api_key)
 

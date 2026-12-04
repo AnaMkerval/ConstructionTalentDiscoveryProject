@@ -1,10 +1,16 @@
 import os
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.parse import urlsplit, urlunsplit
 
 import streamlit as st
+from ddgs import DDGS
+from ddgs.exceptions import DDGSException
 from dotenv import load_dotenv
 from tavily import TavilyClient
+
+from services.api_keys import tavily_key
 
 
 load_dotenv()
@@ -65,6 +71,14 @@ CATEGORY_QUERY_LIMITS = {
 
 
 MAX_SEARCH_TASKS = 30
+
+
+DDGS_MAX_WORKERS = 2
+DDGS_ATTEMPTS = 2
+
+# ddgs rate-limits bursts, so cap how many run at once, whether ddgs is the
+# only provider or a fallback after Tavily errors.
+DDGS_SLOTS = threading.BoundedSemaphore(DDGS_MAX_WORKERS)
 
 
 def safe_score(value) -> float:
@@ -166,23 +180,34 @@ def build_tasks(search_queries: dict) -> list[tuple[str, str]]:
     return tasks
 
 
-def search_one_query(
+def build_result(
     category: str,
-    query: str
+    query: str,
+    title,
+    url,
+    content,
+    score,
+    provider: str
+) -> dict:
+
+    return {
+        "query": query,
+        "category": category,
+        "title": title or "Untitled result",
+        "url": url,
+        "content": str(content or "No preview available."),
+        "score": safe_score(score),
+        "provider": provider
+    }
+
+
+def search_with_tavily(
+    category: str,
+    query: str,
+    api_key: str
 ) -> list[dict]:
 
-    api_key = os.getenv(
-        "TAVILY_API_KEY"
-    )
-
-    if not api_key:
-        raise ValueError(
-            "TAVILY_API_KEY was not found."
-        )
-
-    settings = get_settings(
-        category
-    )
+    settings = get_settings(category)
 
     client = TavilyClient(
         api_key=api_key
@@ -198,46 +223,101 @@ def search_one_query(
     if not isinstance(response, dict):
         raise ValueError("Tavily returned an invalid response.")
 
-    results = []
-
     raw_results = response.get("results", [])
 
     if not isinstance(raw_results, list):
         raise ValueError("Tavily returned invalid results data.")
 
+    results = []
+
     for item in raw_results:
 
-        if not isinstance(item, dict):
-            continue
-
-        url = item.get(
-            "url",
-            ""
-        )
-
-        if not url:
+        if not isinstance(item, dict) or not item.get("url"):
             continue
 
         results.append(
-            {
-                "query": query,
-                "category": category,
-                "title": item.get(
-                    "title",
-                    "Untitled result"
-                ),
-                "url": url,
-                "content": str(
-                    item.get(
-                        "content",
-                        "No preview available."
-                    ) or "No preview available."
-                ),
-                "score": safe_score(item.get("score", 0))
-            }
+            build_result(
+                category,
+                query,
+                item.get("title"),
+                item.get("url"),
+                item.get("content"),
+                item.get("score", 0),
+                "tavily"
+            )
         )
 
     return results
+
+
+def search_with_ddgs(
+    category: str,
+    query: str
+) -> list[dict]:
+    """Keyless DuckDuckGo search. Fallback only: unofficial and rate-limited."""
+
+    settings = get_settings(category)
+
+    raw_results = []
+
+    # ddgs often says "No results found" when a backend is briefly blocked,
+    # so retry once before treating the query as empty.
+    for attempt in range(DDGS_ATTEMPTS):
+        try:
+            with DDGS_SLOTS:
+                raw_results = DDGS().text(
+                    query,
+                    max_results=settings["max_results"]
+                ) or []
+            break
+        except DDGSException as error:
+            if attempt == DDGS_ATTEMPTS - 1:
+                if "no results" in str(error).lower():
+                    return []
+                raise
+            time.sleep(1)
+
+    raw_results = [
+        item
+        for item in raw_results
+        if isinstance(item, dict) and item.get("href")
+    ]
+
+    # ddgs returns no relevance score, so derive one from result position
+    # (1.0 for the first hit, falling toward 0) to keep Tavily's 0-1 scale.
+    count = len(raw_results)
+
+    return [
+        build_result(
+            category,
+            query,
+            item.get("title"),
+            item.get("href"),
+            item.get("body"),
+            1 - position / count,
+            "ddgs"
+        )
+        for position, item in enumerate(raw_results)
+    ]
+
+
+def search_one_query(
+    category: str,
+    query: str,
+    api_key: str = ""
+) -> list[dict]:
+    """Search with Tavily when a key is set, falling back to ddgs."""
+
+    if api_key:
+        try:
+            return search_with_tavily(category, query, api_key)
+        except Exception as error:
+            print(
+                f"Tavily search failed, falling back to ddgs "
+                f"({category}: {query}): {error}"
+            )
+
+    return search_with_ddgs(category, query)
 
 
 def merge_results(
@@ -331,6 +411,8 @@ def search_public_web(
     search_queries: dict
 ) -> list[dict]:
 
+    api_key = tavily_key()
+
     tasks = build_tasks(
         search_queries
     )
@@ -349,7 +431,8 @@ def search_public_web(
             executor.submit(
                 search_one_query,
                 category,
-                query
+                query,
+                api_key
             ): (
                 category,
                 query
@@ -396,13 +479,11 @@ def search_public_web(
         )
 
     if failed_queries:
-        failed_summary = "; ".join(
-            f"{item['category']}: {item['error']}"
-            for item in failed_queries[:3]
-        )
-        raise RuntimeError(
-            f"{len(failed_queries)} web searches failed. "
-            f"Results may be incomplete. Details: {failed_summary}"
+        # Some searches still worked, so keep their results instead of
+        # failing the whole search.
+        print(
+            f"{len(failed_queries)} of {len(tasks)} web searches failed. "
+            f"Results may be incomplete."
         )
 
     merged_results = merge_results(
