@@ -36,7 +36,7 @@ BRIGHT_SKY_LINKEDIN = "https://www.linkedin.com/company/bright-sky-recruiting/"
 # Credited in the footer. Edit names here.
 TEAM = [
     {"name": "AnaMkerval", "github": "AnaMkerval", "role": "Role analysis, search strategy and ranking"},
-    {"name": "Zzznrz", "github": "Zzznrz", "role": "Candidate search pipeline"},
+    {"name": "Zhongyu Hu", "github": "Zzznrz", "role": "Candidate extraction, source validation and pipeline reliability"},
     {"name": "Jake Recharte", "github": "JakeRecharte", "role": "Front-end, saved candidates and sign-in"},
 ]
 
