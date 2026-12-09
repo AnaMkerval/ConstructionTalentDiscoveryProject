@@ -11,6 +11,7 @@ Coordinates are city centers, to about a mile. Distances are straight-line
 miles, which is close enough for the distance bands in ranking_config.
 """
 
+from difflib import get_close_matches
 from math import asin, cos, radians, sin, sqrt
 
 
@@ -283,6 +284,10 @@ CITY_COORDINATES = {
     "ne": {"omaha": (41.2565, -95.9345)},
 }
 
+# How close a misspelled city name must be to a listed one (difflib ratio).
+# "los angles" -> "los angeles" is 0.95; "vista" -> "visalia" is 0.67.
+FUZZY_CUTOFF = 0.85
+
 # Regions people give as their location, and the city to measure from.
 # Keys are normalized (lowercase, punctuation removed).
 REGION_ALIASES = {
@@ -367,6 +372,24 @@ def find_city(city: str, state: str | None = None,
         ]
         if len(matches) == 1:
             return name, matches[0], CITY_COORDINATES[matches[0]][name]
+
+    # Not found as typed: allow a small misspelling ("los angles"), within the
+    # given state, else the preferred state, else any state if only one
+    # city is that close.
+    name = _clean(city)
+    tries = [state] if state else [code for code in (prefer_state, None) if code or code is None]
+    for code in tries:
+        states = [code] if code else list(CITY_COORDINATES)
+        close = [
+            (match, each)
+            for each in states
+            for match in get_close_matches(name, CITY_COORDINATES.get(each, {}), n=1, cutoff=FUZZY_CUTOFF)
+        ]
+        if len(close) == 1:
+            match, each = close[0]
+            return match, each, CITY_COORDINATES[each][match]
+        if close:
+            return None
 
     return None
 

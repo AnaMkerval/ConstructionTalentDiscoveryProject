@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from services.ranking_service import (
+    corrected_location,
     is_screening,
     candidate_years,
     parse_place,
@@ -561,3 +562,26 @@ def test_role_screening_list_and_preferred_screening_weight():
     assert parts["required_experience"]["points"] == 15
     # Screening items don't count as missing skills.
     assert parts["skills"]["points"] == 10
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("Los Angles, CA", "Los Angeles, CA"),
+    ("San Deigo", "San Diego, CA"),
+    ("Escondito, CA", "Escondido, CA"),
+    ("Los Angeles, CA", "Los Angeles, CA"),
+    ("Greater San Diego Area", "Greater San Diego Area"),
+    ("Springfield, IL", "Springfield, IL"),
+    ("Irvin", "Irvin"),  # Irvine, CA or Irving, TX: too ambiguous to change
+    ("", ""),
+])
+def test_corrected_location(raw, expected):
+    assert corrected_location(raw) == expected
+
+
+def test_misspelled_job_city_still_scores_by_distance():
+    role = {**CONCRETE_FINISHER, "location": "Los Angles, CA"}
+    for location, points in [("Los Angeles, CA", 10), ("Los Angeles Metropolitan Area", 10),
+                             ("Long Beach, CA", 8), ("San Diego, CA", 2), ("Phoenix, AZ", 0)]:
+        person = candidate("P", "Concrete Finisher", [("x", "y", LINKEDIN + "p")], location=location)
+        part = rank_candidates([person], role, today=TODAY)[0]["score_explanation"]["location"]
+        assert part["points"] == points, (location, part["detail"])

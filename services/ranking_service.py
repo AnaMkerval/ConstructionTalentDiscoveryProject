@@ -527,6 +527,21 @@ def location_credit(place, city, state, search_city, search_state, job_place):
     return 0.0, "Outside the search area"
 
 
+def corrected_location(raw: str) -> str:
+    """The search location with a misspelled city fixed ("Los Angles, CA" ->
+    "Los Angeles, CA"), so searches and scoring use the real name. Anything
+    the city table can't confirm is returned unchanged."""
+
+    raw = str(raw or "").strip()
+    city, state = parse_place(raw)
+    if not city:
+        return raw
+
+    found = places.find_city(city, state)
+    if not found or found[0] == city or has_phrase(city, found[0]):
+        return raw
+
+    return f"{found[0].title()}, {found[1].upper()}"
 def location_is_verified(candidate: dict) -> bool:
     flag = candidate.get("location_verified")
     if isinstance(flag, bool) and not flag:
