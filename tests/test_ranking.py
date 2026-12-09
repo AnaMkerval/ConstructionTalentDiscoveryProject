@@ -331,6 +331,14 @@ def test_inferred_requirement_gets_partial_credit():
     ("Minimum of 5 years experience", (5, None)),
     ("Up to 3 years", (0, 3)),
     ("Concrete finishing", None),
+    ("One year work experience", (1, None)),
+    ("Two (2) years of experience", (2, None)),
+    ("A year in a metal shop", (1, None)),
+    ("Minimum of three years", (3, None)),
+    ("Five-year minimum", (5, None)),
+    ("One to three years", (1, 3)),
+    ("Twenty-five years in the trades", (25, None)),
+    ("Someone who works well with anyone", None),
 ])
 def test_years_required(text, expected):
     assert years_required(text) == expected
@@ -381,3 +389,33 @@ def test_site_of():
     assert site_of("https://www.linkedin.com/in/x") == "linkedin.com"
     assert site_of("https://ca.linkedin.com/in/x") == "linkedin.com"
     assert site_of("https://news.bbc.co.uk/x") == "bbc.co.uk"
+
+
+def laborer(years_text=None, seniority="Entry-level"):
+    role = {"role_family": "General Laborer", "seniority": seniority}
+    if years_text:
+        role["required_experience"] = [years_text]
+    person = candidate(
+        "C", "General Laborer",
+        [("General Laborer", "General Laborer (Jan 2017 to Present)", LINKEDIN + "c")],
+        experience=[{"title": "General Laborer", "employer": "Shop", "start": "Jan 2017", "end": "Present"}],
+    )
+    return rank_candidates([person], role, today=TODAY)[0]["score_explanation"]["required_experience"]
+
+
+def test_seniority_alone_sets_no_maximum():
+    # Entry-level with ~10 years: no penalty, the posting gave no maximum.
+    assert laborer()["applicable"] is False
+    assert laborer(seniority="Senior")["points"] == 30  # 8+ years minimum, met
+
+
+def test_spelled_out_minimum_is_met_by_more_years():
+    part = laborer("One year work experience")
+    assert part["points"] == 30
+    assert "1+ years" in part["detail"]
+
+
+def test_stated_maximum_still_applies():
+    part = laborer("Up to 3 years of experience")
+    assert part["points"] < 30
+    assert "up to 3 years" in part["detail"]

@@ -224,10 +224,40 @@ YEAR_PATTERNS = [
 ]
 
 
-def years_required(text: str) -> tuple[int, int | None] | None:
-    """The years range a requirement asks for, e.g. "4-15 years" -> (4, 15)."""
+NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20, "twenty five": 25, "thirty": 30,
+}
+NUMBER_WORD_PATTERN = re.compile(
+    r"\b(" + "|".join(sorted((word.replace(" ", "[ -]") for word in NUMBER_WORDS), key=len, reverse=True)) + r")\b"
+)
 
-    text = str(text).lower()
+
+def years_in_digits(text: str) -> str:
+    """Rewrite spelled-out years as digits, so YEAR_PATTERNS can read them:
+    "one year" -> "1 year", "two (2) years" -> "2 years", "a year" -> "1 year",
+    "five-year" -> "5 year"."""
+
+    text = NUMBER_WORD_PATTERN.sub(
+        lambda match: str(NUMBER_WORDS[match.group(1).replace("-", " ")]), text
+    )
+    # "2 (2) years" -> "2 years"
+    text = re.sub(r"(\d{1,2})\s*\(\s*\1\s*\)", r"\1", text)
+    # "a year", "an year" -> "1 year"
+    text = re.sub(rf"\ban?\s+{YEARS_WORD}", "1 year", text)
+    # "5-year" -> "5 year"
+    text = re.sub(rf"(\d{{1,2}})\s*-\s*(?={YEARS_WORD})", r"\1 ", text)
+    return text
+
+
+def years_required(text: str) -> tuple[int, int | None] | None:
+    """The years range a requirement asks for, e.g. "4-15 years" -> (4, 15),
+    "One year of experience" -> (1, None)."""
+
+    text = years_in_digits(str(text).lower())
 
     for pattern, kind in YEAR_PATTERNS:
         match = pattern.search(text)
@@ -596,7 +626,11 @@ def score_and_rank(
             criteria.append(text)
 
     if years_range is None:
-        years_range = seniority_years(str(role_requirements.get("seniority") or ""))
+        # Seniority alone only sets a minimum. A maximum counts against a
+        # candidate only when the job posting states one ("2-5 years").
+        default = seniority_years(str(role_requirements.get("seniority") or ""))
+        if default and default[0] > 0:
+            years_range = (default[0], None)
 
     skills = []
     for field, weight in [

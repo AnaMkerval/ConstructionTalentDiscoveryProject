@@ -127,7 +127,8 @@ SYNONYM_GROUPS = {**SECTOR_SYNONYMS, **SKILL_SYNONYMS}
 
 
 # Years of experience to expect for a seniority, used only when the role
-# description gives no explicit years.
+# description gives no explicit years. Only the minimum is used: a maximum
+# counts only when the job posting states one.
 SENIORITY_YEARS = {
     "entry": (0, 3),
     "junior": (0, 3),
@@ -188,7 +189,8 @@ INFERENCE_CREDIT = 0.5
 UNVERIFIED_LOCATION_CREDIT = 0.5
 # Credit for the same state but a different (or unknown) city.
 SAME_STATE_CREDIT = 0.5
-# Credit for more years than the role's maximum.
+# Credit for more years than the maximum the job posting states (e.g. "2-5
+# years"). A seniority default never sets a maximum.
 OVER_MAX_YEARS_CREDIT = 0.6
 # Role-match credit by kind of title, and for a title found only in past roles.
 TITLE_CREDIT = {"role_family": 1.0, "alternative": 0.9, "adjacent": 0.5}
