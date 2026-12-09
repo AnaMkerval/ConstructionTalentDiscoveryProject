@@ -10,7 +10,7 @@ from services.gemini_service import (
 )
 from services.search_service import search_public_web
 from services.candidate_service import MAX_CANDIDATES, extract_candidates
-from services.ranking_service import score_and_rank
+from services.ranking_service import score_and_rank, unrecognized_city
 from services.candidate_identity import assign_candidate_ids
 from services.storage import Storage
 from services.auth import check_identity, email_set, issuer_from_metadata_url, normalize_email
@@ -1080,6 +1080,14 @@ with st.container(key="search_panel"):
 
         elif not location.strip() and not document_text.strip():
             st.warning("Please enter a location.")
+
+        elif unrecognized_city(location):
+            st.warning(
+                f"We couldn't find the city in \"{location.strip()}\". Check the "
+                "spelling and search again, or enter a nearby larger city "
+                "(for example, \"San Diego, CA\").",
+                icon=":material/wrong_location:"
+            )
 
         else:
 

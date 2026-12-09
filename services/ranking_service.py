@@ -527,6 +527,17 @@ def location_credit(place, city, state, search_city, search_state, job_place):
     return 0.0, "Outside the search area"
 
 
+def unrecognized_city(raw: str) -> str | None:
+    """The city part of a typed search location when it isn't in the city
+    table (places.CITY_COORDINATES), else None. Checked before a search runs,
+    so a misspelled city ("Los Angles") is caught and re-entered instead of
+    silently scoring every candidate as "distance unknown". A state alone
+    ("Texas"), a region ("Inland Empire") or a blank location passes."""
+
+    city, state = parse_place(raw)
+    if not city or places.find_city(city, state):
+        return None
+    return city
 def location_is_verified(candidate: dict) -> bool:
     flag = candidate.get("location_verified")
     if isinstance(flag, bool) and not flag:
