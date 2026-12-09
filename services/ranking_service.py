@@ -528,34 +528,16 @@ def location_credit(place, city, state, search_city, search_state, job_place):
 
 
 def unrecognized_city(raw: str) -> str | None:
-    """The city part of a typed search location when it can't be found in
-    the city table (places.CITY_COORDINATES), else None. Checked before a
-    search runs, so the recruiter re-enters it instead of every candidate
-    scoring "distance unknown". A small misspelling of a listed city ("Los
-    Angles") is found, and corrected_location fixes it; a state alone
+    """The city part of a typed search location when it isn't in the city
+    table (places.CITY_COORDINATES), else None. Checked before a search runs,
+    so a misspelled city ("Los Angles") is caught and re-entered instead of
+    silently scoring every candidate as "distance unknown". A state alone
     ("Texas"), a region ("Inland Empire") or a blank location passes."""
 
     city, state = parse_place(raw)
     if not city or places.find_city(city, state):
         return None
     return city
-
-
-def corrected_location(raw: str) -> str:
-    """The search location with a misspelled city fixed ("Los Angles, CA" ->
-    "Los Angeles, CA"), so searches and scoring use the real name. Anything
-    the city table can't confirm is returned unchanged."""
-
-    raw = str(raw or "").strip()
-    city, state = parse_place(raw)
-    if not city:
-        return raw
-
-    found = places.find_city(city, state)
-    if not found or found[0] == city or has_phrase(city, found[0]):
-        return raw
-
-    return f"{found[0].title()}, {found[1].upper()}"
 
 
 def location_is_verified(candidate: dict) -> bool:

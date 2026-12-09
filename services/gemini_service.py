@@ -9,7 +9,6 @@ from google.genai import errors, types
 
 from services import ranking_config
 from services.api_keys import require_gemini_key
-from services.ranking_service import corrected_location
 
 
 load_dotenv()
@@ -704,10 +703,6 @@ Rules:
         result["location"] = str(
             result.get("location") or ""
         ).strip()
-
-    # Fix a misspelled city ("Los Angles") so searches and the distance
-    # score use the real place.
-    result["location"] = corrected_location(result["location"])
 
     for field_name in LIST_FIELDS:
 

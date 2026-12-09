@@ -10,7 +10,7 @@ from services.gemini_service import (
 )
 from services.search_service import search_public_web
 from services.candidate_service import MAX_CANDIDATES, extract_candidates
-from services.ranking_service import corrected_location, score_and_rank, unrecognized_city
+from services.ranking_service import score_and_rank, unrecognized_city
 from services.candidate_identity import assign_candidate_ids
 from services.storage import Storage
 from services.auth import check_identity, email_set, issuer_from_metadata_url, normalize_email
@@ -1094,13 +1094,6 @@ with st.container(key="search_panel"):
             try:
 
                 with st.status("Searching for candidates…", expanded=True) as status:
-
-                    typed_location = location.strip()
-                    if typed_location and corrected_location(typed_location) != typed_location:
-                        st.write(
-                            f"Searching near \"{corrected_location(typed_location)}\" "
-                            f"(you typed \"{typed_location}\")"
-                        )
 
                     st.write("Reading the role requirements…")
                     role_requirements = analyze_role(

@@ -14,11 +14,9 @@ APP = str(Path(__file__).resolve().parent.parent / "app.py")
 
 
 @pytest.mark.parametrize("raw, expected", [
-    ("Atlantis, CA", "atlantis"),
+    ("Los Angles, CA", "los angles"),
+    ("San Deigo", "san deigo"),
     ("Springfield, IL", "springfield"),  # real, but not in the city table
-    ("Irvin", "irvin"),  # Irvine, CA or Irving, TX: ambiguous
-    ("Los Angles, CA", None),  # small misspelling: corrected, not flagged
-    ("San Deigo", None),
     ("Los Angeles, CA", None),
     ("Chula Vista", None),
     ("Greater San Diego Area", None),
@@ -55,19 +53,11 @@ def search(location):
     return at
 
 
-def test_unknown_city_is_flagged_before_gemini_runs(dev_app):
-    at = search("Atlantis, CA")
-    warnings = [w.value for w in at.warning]
-    assert any("couldn't find the city in \"Atlantis, CA\"" in w for w in warnings), warnings
-    assert dev_app == []  # analyze_role never called
-
-
-def test_misspelled_city_is_corrected_and_searched(dev_app):
+def test_misspelled_city_is_flagged_before_gemini_runs(dev_app):
     at = search("Los Angles, CA")
-    assert not any("couldn't find" in w.value for w in at.warning)
-    assert len(dev_app) == 1
-    shown = " ".join(str(m.value) for m in at.markdown)
-    assert "Searching near \"Los Angeles, CA\" (you typed \"Los Angles, CA\")" in shown
+    warnings = [w.value for w in at.warning]
+    assert any("couldn't find the city in \"Los Angles, CA\"" in w for w in warnings), warnings
+    assert dev_app == []  # analyze_role never called
 
 
 def test_known_city_goes_ahead(dev_app):
