@@ -52,7 +52,7 @@ Results UI (app.py)
 | Role match                |  25 | Searched title > alternative title > adjacent title, in the current title; less for a past role   |
 | Required experience       |  30 | Years in relevant dated roles against the required range, plus each other required criterion      |
 | Skills and certifications |  10 | Technical skills and certifications; preferred qualifications count half                          |
-| Project type              |  15 | Each project type found in the evidence (sector synonyms in `services/ranking_config.py`)         |
+| Project type              |  15 | Each project type the role asks for, found in verified facts. Work in an adjacent type (e.g. lab or senior living for a hospital search) gets half credit |
 | Location                  |  10 | Distance from the job: 15 mi 10, 40 mi 8, 75 mi 5, 125 mi 2, farther in state 1. Out of state 0. Cities in `services/places.py`; an inferred location gets half credit |
 | Public evidence           |  10 | Distinct sites with verified facts. Company pages, news and licensing boards count more than profiles |
 

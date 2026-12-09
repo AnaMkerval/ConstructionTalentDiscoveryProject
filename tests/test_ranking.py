@@ -420,3 +420,38 @@ def test_site_of():
     assert site_of("https://www.linkedin.com/in/x") == "linkedin.com"
     assert site_of("https://ca.linkedin.com/in/x") == "linkedin.com"
     assert site_of("https://news.bbc.co.uk/x") == "bbc.co.uk"
+
+
+def test_adjacent_project_type_gets_partial_credit():
+    role = {"project_types": ["Hospital construction"]}
+    hospital = candidate("H", "Superintendent", [("Built a hospital", "Hospital tower", LINKEDIN + "h")])
+    lab = candidate("L", "Superintendent", [("Built a lab", "Biotech laboratory building", LINKEDIN + "l")])
+    lab_inferred = candidate("LI", "Superintendent", [("Superintendent", "x", LINKEDIN + "li")])
+    lab_inferred["reasonable_inferences"] = [
+        {"claim": "Likely built laboratories", "reasoning": "Employer builds labs", "source_url": ""}
+    ]
+    retail = candidate("R", "Superintendent", [("Built a mall", "Shopping center", LINKEDIN + "r")])
+
+    ranked = {p["name"]: p for p in rank_candidates([hospital, lab, lab_inferred, retail], role, today=TODAY)}
+    points = {name: p["score_explanation"]["project_type"]["points"] for name, p in ranked.items()}
+
+    assert points["H"] == 15
+    assert points["L"] == 7.5
+    assert points["LI"] == 3.8  # half of half, rounded
+    assert points["R"] == 0
+    assert "life sciences for Hospital construction" in ranked["L"]["score_explanation"]["project_type"]["detail"]
+
+
+def test_role_adjacent_project_types_count():
+    role = {"project_types": ["Data center"], "adjacent_project_types": ["Semiconductor fab"]}
+    fab = candidate("F", "Superintendent", [("Built a semiconductor fab", "Semiconductor fab", LINKEDIN + "f")])
+    parts = rank_candidates([fab], role, today=TODAY)[0]["score_explanation"]
+    assert parts["project_type"]["points"] == 7.5
+
+
+def test_exact_project_type_beats_adjacent():
+    role = {"project_types": ["Hospital construction"]}
+    both = candidate("B", "Superintendent", [("Hospital and lab work", "Hospital; laboratory", LINKEDIN + "b")])
+    parts = rank_candidates([both], role, today=TODAY)[0]["score_explanation"]
+    assert parts["project_type"]["points"] == 15
+    assert "Adjacent" not in parts["project_type"]["detail"]

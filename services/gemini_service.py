@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
 
+from services import ranking_config
 from services.api_keys import require_gemini_key
 
 
@@ -214,6 +215,7 @@ LIST_FIELDS = [
     "required_experience",
     "preferred_experience",
     "project_types",
+    "adjacent_project_types",
     "responsibilities",
     "technical_skills",
     "company_types",
@@ -345,6 +347,21 @@ def quoted(term: str) -> str:
     return f'"{term}"'
 
 
+def default_adjacent_project_types(project_types: list[str]) -> list[str]:
+    """Adjacent sectors from ranking_config, for roles analyzed before
+    adjacent_project_types existed or when the model left it empty."""
+
+    found = []
+    for project_type in project_types:
+        text = f" {' '.join(str(project_type).lower().split())} "
+        for sector, terms in ranking_config.SECTOR_SYNONYMS.items():
+            if any(f" {term} " in text for term in terms):
+                for neighbour in ranking_config.ADJACENT_SECTORS.get(sector, []):
+                    if neighbour not in found:
+                        found.append(neighbour)
+    return found
+
+
 def generate_search_queries(
     role_requirements: dict
 ) -> dict:
@@ -391,6 +408,11 @@ def generate_search_queries(
         role_requirements,
         "project_types"
     )
+
+    adjacent_project_types = get_list(
+        role_requirements,
+        "adjacent_project_types"
+    ) or default_adjacent_project_types(project_types)
 
     responsibilities = get_list(
         role_requirements,
@@ -447,11 +469,24 @@ def generate_search_queries(
 
     focus_projects = short_terms(project_types)[:3]
 
+    # Related project types whose experience carries over. Only used when
+    # the role names project types.
+    adjacent_projects = [
+        term for term in short_terms(adjacent_project_types)
+        if term.lower() not in {item.lower() for item in focus_projects}
+    ][:2] if focus_projects else []
+
     # 1. LinkedIn profiles: each title, with each project type when given.
+    # The main title also runs with adjacent project types, before the
+    # other titles, so they fit within the category's query limit.
 
-    for title in lead_titles:
+    for index, title in enumerate(lead_titles):
 
-        for project_type in focus_projects or [""]:
+        title_projects = focus_projects or [""]
+        if index == 0:
+            title_projects = title_projects + adjacent_projects
+
+        for project_type in title_projects:
 
             add_query(
                 title_queries,
@@ -464,18 +499,28 @@ def generate_search_queries(
 
     # 2. Project pages and news that name the people who ran the work.
 
-    for project_type in focus_projects or ["commercial"]:
+    # The main title with each project type and the first adjacent one,
+    # then the second title.
 
-        for title in lead_titles[:2]:
+    project_pairs = [
+        (project_type, main_title)
+        for project_type in (focus_projects or ["commercial"]) + adjacent_projects[:1]
+    ] + [
+        (project_type, title)
+        for title in lead_titles[1:2]
+        for project_type in focus_projects or ["commercial"]
+    ]
 
-            add_query(
-                project_queries,
-                add_location(
-                    f"{project_type} construction project {quoted(title)}",
-                    location
-                ),
-                limit=6
-            )
+    for project_type, title in project_pairs:
+
+        add_query(
+            project_queries,
+            add_location(
+                f"{project_type} construction project {quoted(title)}",
+                location
+            ),
+            limit=6
+        )
 
     # 3. LinkedIn profiles that mention a required skill or experience.
 
@@ -600,6 +645,7 @@ Return only valid JSON with exactly these fields:
   "required_experience": [],
   "preferred_experience": [],
   "project_types": [],
+  "adjacent_project_types": [],
   "responsibilities": [],
   "technical_skills": [],
   "company_types": [],
@@ -622,6 +668,12 @@ Rules:
 8. Extract responsibilities from the role description.
 9. Do not assume healthcare, wet utilities, commercial, residential,
    or any other project type unless it is stated.
+   When project_types is not empty, put 2 to 4 closely related project
+   types in adjacent_project_types: work whose experience carries over
+   (for example, hospital -> medical office building, laboratory,
+   senior living; data center -> industrial, laboratory; multifamily ->
+   hotel, senior living). Use short phrases. Leave it empty when
+   project_types is empty.
 10. Do not assume certifications or company types.
 11. Add search terms that could help find real people and project evidence.
 12. Add exclusions for clearly unrelated roles.

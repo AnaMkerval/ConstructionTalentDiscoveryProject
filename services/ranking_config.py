@@ -87,6 +87,37 @@ SECTOR_SYNONYMS = {
     ],
     "parking": ["parking structure", "parking garage", "parking structures"],
     "interiors": ["interiors", "interior build out", "fit out", "buildout"],
+    "senior living": [
+        "senior living", "assisted living", "skilled nursing", "memory care",
+        "continuing care", "independent living",
+    ],
+}
+
+# Market sectors close enough that experience in one carries over to the
+# other: similar systems, owners, codes or pace. A candidate who hasn't done
+# the searched project type but has done an adjacent one gets
+# ADJACENT_PROJECT_CREDIT. Keys and values are SECTOR_SYNONYMS names.
+ADJACENT_SECTORS = {
+    "healthcare": ["life sciences", "senior living", "mission critical", "education"],
+    "life sciences": ["healthcare", "mission critical", "industrial"],
+    "mission critical": ["industrial", "life sciences", "healthcare", "energy"],
+    "industrial": ["mission critical", "commercial", "energy"],
+    "commercial": ["retail", "hospitality", "interiors", "multifamily", "parking"],
+    "retail": ["commercial", "interiors", "hospitality"],
+    "hospitality": ["multifamily", "commercial", "retail", "senior living"],
+    "multifamily": ["residential", "hospitality", "senior living", "commercial"],
+    "residential": ["multifamily"],
+    "senior living": ["healthcare", "multifamily", "hospitality"],
+    "education": ["government", "healthcare", "commercial"],
+    "government": ["education", "aviation", "infrastructure"],
+    "infrastructure": ["wet utilities", "aviation", "energy", "government"],
+    "wet utilities": ["infrastructure", "energy"],
+    "energy": ["oil and gas", "infrastructure", "industrial"],
+    "oil and gas": ["energy", "industrial"],
+    "aviation": ["infrastructure", "government"],
+    "sports and entertainment": ["hospitality", "commercial"],
+    "parking": ["commercial", "multifamily"],
+    "interiors": ["commercial", "retail"],
 }
 
 SKILL_SYNONYMS = {
@@ -184,6 +215,9 @@ EVIDENCE_DECAY = 0.6
 
 # Credit for a requirement found only in reasonable_inferences.
 INFERENCE_CREDIT = 0.5
+# Credit for a project type the candidate hasn't done when they have done an
+# adjacent one (ADJACENT_SECTORS, or the role's adjacent_project_types).
+ADJACENT_PROJECT_CREDIT = 0.5
 # Credit for a location the model marked unverified or inferred.
 UNVERIFIED_LOCATION_CREDIT = 0.5
 # Location credit by straight-line miles from the job, when both cities are in
