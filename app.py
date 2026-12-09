@@ -10,7 +10,7 @@ from services.gemini_service import (
 )
 from services.search_service import search_public_web
 from services.candidate_service import MAX_CANDIDATES, extract_candidates
-from services.ranking_service import rank_candidates
+from services.ranking_service import score_and_rank
 from services.candidate_identity import assign_candidate_ids
 from services.storage import Storage
 from services.auth import check_identity, email_set, issuer_from_metadata_url, normalize_email
@@ -40,7 +40,9 @@ TEAM = [
     {"name": "Jake Recharte", "github": "JakeRecharte", "role": "Front-end, saved candidates and sign-in"},
 ]
 
-SCORE_PARTS = [
+# Score parts in searches stored before issue #15, when each part was a
+# plain number out of a fixed maximum.
+LEGACY_SCORE_PARTS = [
     ("role_match", "Role match", 25),
     ("required_experience", "Required experience", 35),
     ("project_type", "Project type", 20),
@@ -145,7 +147,11 @@ div[class*="st-key-cand_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30p
 
 .bs-summary { margin: 1rem 0 .25rem; line-height: 1.6; color: var(--bs-ink); }
 
-.bs-bars { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .9rem; margin: .5rem 0 .4rem; }
+.bs-bars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem 1.4rem; margin: .5rem 0 .4rem; }
+.bs-bars.legacy { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.bs-bar.na label, .bs-bar.na label b { color: #A9ADC2; font-weight: 500; }
+.bs-bar.na .track { background: repeating-linear-gradient(90deg, #EEF0F7 0 6px, transparent 6px 10px); }
+.bs-score-note { font-size: .78rem; color: var(--bs-muted); margin: 0 0 .4rem; }
 .bs-bar label { display: flex; justify-content: space-between; font-size: .72rem; font-weight: 600; color: var(--bs-muted); margin-bottom: .3rem; gap: .25rem; }
 .bs-bar label b { color: var(--bs-navy); }
 .bs-bar .track { height: 6px; border-radius: 999px; background: #EEF0F7; overflow: hidden; }
@@ -195,7 +201,7 @@ div[class*="st-key-cand_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30p
 
 @media (max-width: 760px) {
     .bs-privacy ul { grid-template-columns: 1fr; }
-    .bs-bars { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bs-bars, .bs-bars.legacy { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .bs-footer-grid { grid-template-columns: 1fr; }
 }
 </style>
@@ -275,6 +281,55 @@ def score_class(score):
     return "low"
 
 
+def render_score_parts(parts, score):
+    """Bars for each part of the score. Parts that don't apply show N/A."""
+
+    bars = []
+    for value in parts:
+        label = escape(str(value.get("label", "")))
+        detail = escape(str(value.get("detail", "")), quote=True)
+        maximum = value.get("max") or 0
+        if not value.get("applicable") or maximum <= 0:
+            bars.append(
+                f'<div class="bs-bar na" title="{detail}"><label>{label}<b>N/A</b></label>'
+                '<div class="track"></div></div>'
+            )
+            continue
+        points = value.get("points") or 0
+        pct = max(0, min(100, round(100 * points / maximum)))
+        bars.append(
+            f'<div class="bs-bar" title="{detail}"><label>{label}<b>{points:g}/{maximum}</b></label>'
+            f'<div class="track"><div class="fill" style="width:{pct}%"></div></div></div>'
+        )
+
+    applicable = [value for value in parts if value.get("applicable")]
+    possible = sum(value.get("max") or 0 for value in applicable)
+    earned = sum(value.get("points") or 0 for value in applicable)
+    note = ""
+    if len(applicable) < len(parts):
+        note = (
+            f'<p class="bs-score-note">{earned:g} of {possible:g} points for the parts '
+            f"that apply to this role, rescaled to {escape(str(score))}/100. "
+            "Hover over a part for details.</p>"
+        )
+
+    st.html(f'<div class="bs-bars">{"".join(bars)}</div>{note}')
+
+
+def render_legacy_score_parts(score_explanation):
+    """Score bars for searches stored before the score had N/A parts."""
+
+    bars = []
+    for field, label, maximum in LEGACY_SCORE_PARTS:
+        value = score_explanation.get(field, 0) or 0
+        pct = max(0, min(100, round(100 * value / maximum)))
+        bars.append(
+            f'<div class="bs-bar"><label>{label}<b>{escape(str(value))}/{maximum}</b></label>'
+            f'<div class="track"><div class="fill" style="width:{pct}%"></div></div></div>'
+        )
+    st.html(f'<div class="bs-bars legacy">{"".join(bars)}</div>')
+
+
 def render_items(items, mark_class, mark, title_field="", body_field="", link_label=""):
     """Render a list of evidence items. Every value is escaped: it comes from the web."""
     rows = []
@@ -336,26 +391,28 @@ def render_candidate(candidate, index, show_buttons=True, decision=None):
         )
 
         score_explanation = candidate.get("score_explanation", {}) or {}
-        if score_explanation:
-            bars = []
-            for field, label, maximum in SCORE_PARTS:
-                value = score_explanation.get(field, 0) or 0
-                pct = max(0, min(100, round(100 * value / maximum)))
-                bars.append(
-                    f'<div class="bs-bar"><label>{label}<b>{escape(str(value))}/{maximum}</b></label>'
-                    f'<div class="track"><div class="fill" style="width:{pct}%"></div></div></div>'
-                )
-            st.html(f'<div class="bs-bars">{"".join(bars)}</div>')
+        score_parts = [
+            value for value in score_explanation.values() if isinstance(value, dict)
+        ]
+        if score_parts:
+            render_score_parts(score_parts, score)
+        elif score_explanation:
+            render_legacy_score_parts(score_explanation)
 
         verified_facts = candidate.get("verified_facts", []) or []
         inferences = candidate.get("reasonable_inferences", []) or []
         unknowns = candidate.get("unknowns", []) or []
         match_reasons = candidate.get("match_reasons", []) or []
         concerns = candidate.get("concerns", []) or []
+        experience = [
+            role for role in candidate.get("experience", []) or []
+            if isinstance(role, dict)
+        ]
 
         with st.expander("Evidence and sources", icon=":material/fact_check:"):
-            facts_tab, inferences_tab, unknowns_tab, reasons_tab, sources_tab = st.tabs([
+            facts_tab, history_tab, inferences_tab, unknowns_tab, reasons_tab, sources_tab = st.tabs([
                 f"Verified facts ({len(verified_facts)})",
+                f"Work history ({len(experience)})",
                 f"Inferences ({len(inferences)})",
                 f"Unknowns ({len(unknowns)})",
                 "Why it matches",
@@ -366,6 +423,31 @@ def render_candidate(candidate, index, show_buttons=True, decision=None):
                     render_items(verified_facts, "fact", "✓", "claim", "evidence", "Open evidence source")
                 else:
                     st.caption("No verified facts found.")
+            with history_tab:
+                if experience:
+                    render_items(
+                        [
+                            {
+                                "title": " at ".join(
+                                    part for part in (
+                                        str(role.get("title") or "").strip(),
+                                        str(role.get("employer") or "").strip(),
+                                    ) if part
+                                ),
+                                "dates": " – ".join(
+                                    part for part in (
+                                        str(role.get("start") or "").strip(),
+                                        str(role.get("end") or "").strip(),
+                                    ) if part
+                                ) or "No dates given",
+                                "source_url": role.get("source_url", ""),
+                            }
+                            for role in experience
+                        ],
+                        "fact", "✓", "title", "dates", "Open source"
+                    )
+                else:
+                    st.caption("No dated roles found.")
             with inferences_tab:
                 if inferences:
                     render_items(inferences, "infer", "~", "claim", "reasoning", "Open source")
@@ -377,9 +459,17 @@ def render_candidate(candidate, index, show_buttons=True, decision=None):
                 else:
                     st.caption("Nothing flagged as unknown.")
             with reasons_tab:
+                if score_parts:
+                    render_items(
+                        [
+                            {"label": value.get("label", ""), "detail": value.get("detail", "")}
+                            for value in score_parts
+                        ],
+                        "fact", "•", "label", "detail"
+                    )
                 if match_reasons:
                     render_items(match_reasons, "fact", "•")
-                else:
+                elif not score_parts:
                     st.caption("No match reasons given.")
             with sources_tab:
                 links = [source_link(url, url) for url in sources]
@@ -721,6 +811,7 @@ if st.session_state.get("session_user") != user:
     st.session_state.session_user = user
     st.session_state.search_id = None
     st.session_state.candidates = []
+    st.session_state.excluded = []
     st.session_state.feedback = {}
     st.session_state.saved_count = None
     try:
@@ -1033,10 +1124,10 @@ with st.container(key="search_panel"):
                     )
 
                     st.write("Scoring and ranking…")
-                    candidates = assign_candidate_ids(rank_candidates(
-                        candidates,
-                        role_requirements
-                    ))[:MAX_CANDIDATES]
+                    ranking = score_and_rank(candidates, role_requirements)
+                    candidates = assign_candidate_ids(
+                        ranking.candidates
+                    )[:MAX_CANDIDATES]
 
                     status.update(
                         label=f"Search complete: {len(candidates)} possible candidates",
@@ -1045,6 +1136,7 @@ with st.container(key="search_panel"):
                     )
 
                 st.session_state.candidates = candidates
+                st.session_state.excluded = ranking.excluded
                 st.session_state.feedback = {}
                 st.session_state.used_fallback = used_fallback
 
@@ -1111,6 +1203,28 @@ if st.session_state.candidates:
             "fewer candidates and less evidence may be found.",
             icon=":material/info:"
         )
+
+    excluded = st.session_state.get("excluded") or []
+    if excluded:
+        with st.expander(
+            f"{len(excluded)} hidden by the role's exclusions",
+            icon=":material/visibility_off:"
+        ):
+            render_items(
+                [
+                    {
+                        "name": item.get("name", ""),
+                        "detail": " · ".join(
+                            part for part in (
+                                str(item.get("professional_identity") or ""),
+                                str(item.get("reason") or ""),
+                            ) if part
+                        ),
+                    }
+                    for item in excluded
+                ],
+                "unknown", "–", "name", "detail"
+            )
 
     for index, candidate in enumerate(st.session_state.candidates):
         render_candidate(candidate, index, show_buttons=True)
