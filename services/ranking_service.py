@@ -8,7 +8,8 @@ The match score has six parts (weights in ranking_config.WEIGHTS):
   range, plus each other required criterion found in the evidence.
 - Skills and certifications: technical skills and certifications, with
   preferred qualifications counting half.
-- Project type: each project type found in the evidence.
+- Project type: each project type found in the evidence; work in an adjacent
+  project type (ranking_config.ADJACENT_SECTORS) gets partial credit.
 - Location: same city > same state > elsewhere; an inferred location gets
   partial credit.
 - Public evidence: distinct sites with verified facts; company pages, news
@@ -526,6 +527,67 @@ def checklist_credit(items, verified_text, inference_text):
     return (earned / total if total else 0.0), found, partly
 
 
+def sectors_in(text: str) -> list[str]:
+    """Market sectors (ranking_config.SECTOR_SYNONYMS) a phrase mentions."""
+
+    text = normalize(text)
+    return [
+        name for name in config.SECTOR_SYNONYMS
+        if any(has_phrase(text, term) for term in SYNONYM_GROUPS[name])
+    ]
+
+
+def adjacent_work(project_type: str, role_adjacent: list[str], candidate_text: str) -> str | None:
+    """An adjacent project type found in candidate_text, or None.
+
+    Adjacent means a sector next to the project type's sector in
+    ranking_config.ADJACENT_SECTORS, or one of the role's own
+    adjacent_project_types.
+    """
+
+    text = normalize(candidate_text)
+    if not text:
+        return None
+
+    for sector in sectors_in(project_type):
+        for neighbour in config.ADJACENT_SECTORS.get(sector, []):
+            if any(has_phrase(text, term) for term in SYNONYM_GROUPS[neighbour]):
+                return neighbour
+
+    for adjacent in role_adjacent:
+        if requirement_matches(adjacent, text):
+            return adjacent
+
+    return None
+
+
+def project_type_credit(project_types, role_adjacent, verified_text, inference_text):
+    """Like checklist_credit, plus partial credit for adjacent project types.
+
+    Returns (credit, found, inferred, adjacent), where adjacent lists
+    (wanted project type, adjacent work found) pairs.
+    """
+
+    earned = 0.0
+    found, partly, adjacent = [], [], []
+
+    for text in project_types:
+        if requirement_matches(text, verified_text):
+            earned += 1.0
+            found.append(text)
+        elif requirement_matches(text, inference_text):
+            earned += config.INFERENCE_CREDIT
+            partly.append(text)
+        elif work := adjacent_work(text, role_adjacent, verified_text):
+            earned += config.ADJACENT_PROJECT_CREDIT
+            adjacent.append((text, work))
+        elif work := adjacent_work(text, role_adjacent, inference_text):
+            earned += config.ADJACENT_PROJECT_CREDIT * config.INFERENCE_CREDIT
+            adjacent.append((text, f"{work} (inferred)"))
+
+    return (earned / len(project_types) if project_types else 0.0), found, partly, adjacent
+
+
 def checklist_detail(found, partly, count) -> str:
     detail = f"{len(found)} of {count} found in verified facts"
     if found:
@@ -619,6 +681,11 @@ def score_and_rank(
         if key and not is_duplicate(key, project_keys):
             project_keys.append(key)
             project_types.append(text)
+
+    adjacent_project_types = [
+        text for text in requirement_values(role_requirements.get("adjacent_project_types", []))
+        if normalize(text)
+    ]
 
     exclusions = [
         text for text in requirement_values(role_requirements.get("exclusions", []))
@@ -767,12 +834,15 @@ def score_and_rank(
         # Project type.
         matched_projects = []
         if project_types:
-            credit, matched_projects, partly = checklist_credit(
-                [(text, 1.0) for text in project_types], verified_text, inference_text
+            credit, matched_projects, partly, adjacent = project_type_credit(
+                project_types, adjacent_project_types, verified_text, inference_text
             )
-            parts["project_type"] = part(
-                "project_type", credit, checklist_detail(matched_projects, partly, len(project_types))
-            )
+            detail = checklist_detail(matched_projects, partly, len(project_types))
+            if adjacent:
+                detail += ". Adjacent work (partial credit): " + "; ".join(
+                    f"{work} for {wanted}" for wanted, work in adjacent
+                )
+            parts["project_type"] = part("project_type", credit, detail)
         else:
             parts["project_type"] = part("project_type", None, "Not applicable: no project types in the role")
 
