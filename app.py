@@ -13,7 +13,7 @@ from services.candidate_service import MAX_CANDIDATES, extract_candidates
 from services.ranking_service import rank_candidates
 from services.candidate_identity import assign_candidate_ids
 from services.storage import Storage
-from services.auth import AccessPolicy, check_access
+from services.auth import check_identity, email_set, issuer_from_metadata_url, normalize_email
 from services.api_keys import (
     GEMINI_KEY_NAME,
     MissingApiKeyError,
@@ -536,9 +536,6 @@ def render_footer():
 
 # ---------------------------------------------------------------- Sign-in
 
-PROVIDER_LABELS = {"google": "Google", "microsoft": "Microsoft"}
-
-
 def secrets_section(name):
     try:
         return st.secrets.get(name)
@@ -559,6 +556,20 @@ def auth_providers():
         if hasattr(section, "get") and section.get("client_id"):
             providers.append(name)
     return providers
+
+
+def auth_issuers():
+    """The Auth0 tenant URLs that sign-in tokens may come from."""
+
+    auth = secrets_section("auth") or {}
+    sections = [auth] + [section for section in auth.values() if hasattr(section, "get")]
+    return {issuer_from_metadata_url(section.get("server_metadata_url")) for section in sections} - {""}
+
+
+def admin_emails():
+    """[access].admin_emails: always allowed, always admins, can't be removed in the app."""
+
+    return email_set((secrets_section("access") or {}).get("admin_emails"))
 
 
 def render_wordmark():
@@ -595,18 +606,14 @@ def sign_in_page(providers):
     gate_page(
         "Bright Sky Recruiting",
         "Sign in to find the builders behind the <em>projects.</em>",
-        "Use your Bright Sky work account. Your searches and saved candidates "
-        "are kept under your account and only you can see them."
+        "Your searches and saved candidates are kept under your account and only you can "
+        "see them. First time here? Choose Sign up on the next page, using the email your "
+        "administrator added."
     )
     with st.container(key="find_button", horizontal=True):
         for provider in providers:
-            label = PROVIDER_LABELS.get(provider, (provider or "").title())
-            if st.button(
-                f"Sign in with {label}" if label else "Sign in",
-                key=f"login_{provider or 'default'}",
-                type="primary",
-                icon=":material/login:"
-            ):
+            if st.button("Sign in", key=f"login_{provider or 'default'}", type="primary",
+                         icon=":material/login:"):
                 if provider:
                     st.login(provider)
                 else:
@@ -618,15 +625,29 @@ def sign_in_page(providers):
     stop_with_footer()
 
 
+def sign_out_button(label="Sign out and try another account"):
+    if st.button(label, icon=":material/logout:", type="primary"):
+        st.logout()
+
+
+def verify_email_page(email):
+    gate_page(
+        "Almost there",
+        "Check your inbox to <em>verify your email.</em>",
+        f"We sent a link to {email}. Click it, then sign out and sign in again."
+    )
+    sign_out_button("Sign out")
+    stop_with_footer()
+
+
 def access_denied_page(email):
     gate_page(
         "Access denied",
         "This account can't use <em>this app.</em>",
-        f"{email or 'The account you signed in with'} isn't allowed. Sign in with your "
-        "Bright Sky work account, or ask your administrator to add you."
+        f"{email or 'The account you signed in with'} isn't on the list of recruiters. "
+        "Ask your administrator to add you, then sign in again."
     )
-    if st.button("Sign out and try another account", icon=":material/logout:", type="primary"):
-        st.logout()
+    sign_out_button()
     stop_with_footer()
 
 
@@ -641,9 +662,9 @@ def setup_needed_page():
 
 
 def require_user():
-    """The signed-in, allowed recruiter's email. Stops the page otherwise.
+    """(email, signed_in, is_admin) for the signed-in recruiter. Stops the page otherwise.
 
-    Runs on every rerun, so allowlist changes apply immediately.
+    Runs on every rerun, so removing someone, or their admin rights, applies immediately.
     """
 
     providers = auth_providers()
@@ -652,41 +673,47 @@ def require_user():
         # Local development only: never set DEV_USER_EMAIL on a deployment.
         dev_user = os.getenv("DEV_USER_EMAIL", "").strip().lower()
         if dev_user:
-            return dev_user, False
+            return dev_user, False, True
         setup_needed_page()
 
     if not st.user.is_logged_in:
         sign_in_page(providers)
 
-    decision = check_access(
-        st.user.to_dict(),
-        AccessPolicy.from_config(secrets_section("access"))
-    )
+    identity = check_identity(st.user.to_dict(), auth_issuers())
 
-    if not decision.allowed:
-        logger.warning("Sign-in refused for %s: %s", decision.email or "unknown", decision.reason)
-        access_denied_page(decision.email)
+    if not identity.ok:
+        logger.warning("Sign-in refused for %s: %s", identity.email or "unknown", identity.reason)
+        if identity.needs_verification:
+            verify_email_page(identity.email)
+        access_denied_page(identity.email)
 
-    identity = (decision.email, decision.issuer, decision.subject)
-    if st.session_state.get("bound_identity") != identity:
-        try:
-            same_account = storage.record_sign_in(
-                decision.email, issuer=decision.issuer, subject=decision.subject
-            )
-        except Exception:
-            logger.exception("Couldn't record sign-in")
-            st.error("Couldn't check your account. Refresh the page to try again.")
-            st.stop()
-        if not same_account:
-            logger.warning("Sign-in refused for %s: a different account is linked to this email",
-                           decision.email)
-            access_denied_page(decision.email)
-        st.session_state.bound_identity = identity
+    email = identity.email
+    is_secrets_admin = email in admin_emails()
 
-    return decision.email, True
+    try:
+        if is_secrets_admin:
+            storage.add_recruiter(email, is_admin=True, added_by="secrets")
+        recruiter = storage.get_recruiter(email)
+        allowed = recruiter is not None and (
+            st.session_state.get("bound_identity") == (email, identity.issuer, identity.subject)
+            or storage.record_sign_in(email, issuer=identity.issuer, subject=identity.subject)
+        )
+    except Exception:
+        logger.exception("Couldn't check the recruiter list")
+        st.error("Couldn't check your account. Refresh the page to try again.")
+        st.stop()
+
+    if not allowed:
+        logger.warning("Sign-in refused for %s: %s", email,
+                       "not on the recruiter list" if recruiter is None
+                       else "a different Auth0 account is linked to this email")
+        access_denied_page(email)
+
+    st.session_state.bound_identity = (email, identity.issuer, identity.subject)
+    return email, True, bool(recruiter["is_admin"]) or is_secrets_admin
 
 
-user, signed_in = require_user()
+user, signed_in, is_admin = require_user()
 
 
 if st.session_state.get("session_user") != user:
@@ -704,6 +731,68 @@ if st.session_state.get("session_user") != user:
         st.session_state.search_id = latest["id"]
         st.session_state.candidates = latest["candidates"]
         st.session_state.feedback = storage.feedback_for_search(user, latest["id"])
+
+
+# ---------------------------------------------------------------- Recruiters (admin)
+
+@st.dialog("Recruiters", width="large", on_dismiss="rerun")
+def manage_recruiters():
+
+    if not is_admin:
+        return
+
+    st.caption(
+        "People on this list can sign in. After adding someone, send them the site link and "
+        "tell them to choose Sign up, using that exact email. Removing someone takes effect "
+        "right away; their saved candidates are kept."
+    )
+
+    with st.form("add_recruiter", clear_on_submit=True, border=True):
+        new_email = st.text_input("Email", placeholder="name@brightskyrecruiting.com")
+        new_admin = st.checkbox("Admin: can manage this list")
+        if st.form_submit_button("Add recruiter", type="primary", icon=":material/person_add:"):
+            email = normalize_email(new_email)
+            if "@" not in email or " " in email:
+                st.error("Enter a full email address.")
+            elif storage.add_recruiter(email, is_admin=new_admin, added_by=user):
+                logger.info("%s added recruiter %s (admin=%s)", user, email, new_admin)
+                st.success(f"Added {email}.")
+            else:
+                st.warning(f"{email} is already on the list.")
+
+    locked = admin_emails()
+
+    for row in storage.list_recruiters():
+        email = row["email"]
+        fixed = email == user or email in locked
+        with st.container(border=True, key=f"recruiter_{email}"):
+            info, actions = st.columns([3, 2], vertical_alignment="center")
+            with info:
+                role = "Admin" if row["is_admin"] else "Recruiter"
+                if email in locked:
+                    role += " (set in secrets)"
+                st.markdown(f"**{escape(email)}**  \n{role}")
+                seen = row["last_seen_at"]
+                st.caption(f"Last signed in {seen:%b %d, %Y}" if seen else "Hasn't signed in yet")
+            with actions:
+                with st.container(horizontal=True, horizontal_alignment="right"):
+                    if st.button("Remove admin" if row["is_admin"] else "Make admin",
+                                 key=f"admin_{email}", disabled=fixed):
+                        storage.set_admin(email, not row["is_admin"])
+                        logger.info("%s set admin=%s for %s", user, not row["is_admin"], email)
+                        st.rerun(scope="fragment")
+                    if row["subject"] and st.button(
+                        "Reset link", key=f"reset_{email}", disabled=email == user,
+                        help="Use when their Auth0 account was deleted and created again."
+                    ):
+                        storage.reset_sign_in(email)
+                        logger.info("%s reset the sign-in link for %s", user, email)
+                        st.rerun(scope="fragment")
+                    if st.button("Remove", key=f"remove_{email}", disabled=fixed,
+                                 icon=":material/person_remove:"):
+                        storage.remove_recruiter(email)
+                        logger.info("%s removed recruiter %s", user, email)
+                        st.rerun(scope="fragment")
 
 
 # ---------------------------------------------------------------- Nav
@@ -734,11 +823,16 @@ with nav_right:
             if signed_in:
                 st.caption("Signed in as")
                 st.markdown(f"**{escape(user)}**")
+                if is_admin and st.button("Manage recruiters", icon=":material/group:",
+                                          width="stretch"):
+                    manage_recruiters()
                 if st.button("Sign out", icon=":material/logout:", width="stretch"):
                     st.logout()
             else:
                 st.caption("Local development: sign-in is off")
                 st.markdown(f"**{escape(user)}**")
+                if st.button("Manage recruiters", icon=":material/group:", width="stretch"):
+                    manage_recruiters()
 
 
 # ---------------------------------------------------------------- Hero

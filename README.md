@@ -141,7 +141,7 @@ and opening the app reopens their most recent search.
      over IPv4) and fill in the database password.
   3. Add it as `DATABASE_URL = "postgresql://..."` in the deployment's secrets.
 
-  The app creates its tables (`searches`, `candidates`, `feedback`) on first start and turns on
+  The app creates its tables (`searches`, `candidates`, `feedback`, `recruiters`) on first start and turns on
   row-level security with no policies, so Supabase's public API keys can't read them. Only the
   server connects, with the connection string. It never reaches the browser.
 
@@ -154,47 +154,59 @@ erases old searches (for a retention policy). Both are in `services/storage.py`.
 
 ### Sign-in
 
-Recruiters sign in with their **Bright Sky work account** through Streamlit's built-in
-`st.login` (OpenID Connect). Google Workspace and Microsoft 365 are both supported; configure the
-one Bright Sky uses. Signed-out visitors see only the sign-in page. The reasoning is in
-[issue #8](https://github.com/AnaMkerval/ConstructionTalentDiscoveryProject/issues/8#issuecomment-7409636749).
+Recruiters sign in through **Auth0** with Streamlit's built-in `st.login` (OpenID Connect).
+Auth0 stores the passwords and sends the verification and password-reset emails. The app keeps
+Streamlit's signed, HTTP-only cookie, so recruiters stay signed in for up to 30 days.
+Signed-out visitors see only the sign-in page.
+
+**Who may sign in** is the `recruiters` table in the app's database (see above), managed by
+admins on the **Manage recruiters** page (*Account → Manage recruiters*). Emails in
+`[access] admin_emails` in the secrets are always admins and can't be removed from inside the app,
+so whoever controls the deployment can always get back in.
+
+**Adding a recruiter:** an admin adds their email on *Manage recruiters*, then sends them the
+site link. The recruiter clicks **Sign in**, chooses **Sign up** on the Auth0 page with that exact
+email, and clicks the link in the verification email. Anyone can sign up in Auth0, but the app
+refuses emails that aren't on the list.
+
+**Removing a recruiter:** *Remove* on the same page. It applies on their next click, even while
+their cookie is valid. Their searches and saved candidates are kept. To stop them signing in to
+Auth0 at all, also block or delete the user in the Auth0 dashboard.
 
 **Local development without sign-in:** leave `[auth]` out of `.streamlit/secrets.toml` and set
-`DEV_USER_EMAIL` in `.env`. With neither, the app shows a "Sign-in isn't set up" page.
+`DEV_USER_EMAIL` in `.env`. You act as that user, with admin rights. With neither, the app shows
+a "Sign-in isn't set up" page.
 
-**Setting it up:**
+**Setting up Auth0** (once, about 15 minutes):
 
-1. Copy `.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` (or paste it into the
-   deployment's secrets) and keep only the provider section Bright Sky uses.
-2. Register an OAuth client with that provider. Add one redirect URI per environment, ending in
-   `/oauth2callback`: `http://localhost:8501/oauth2callback` locally, and
-   `https://<your-app>/oauth2callback` on the deployed site.
-   - **Google:** [Google Cloud Console](https://console.cloud.google.com/apis/credentials) →
-     *Create credentials → OAuth client ID → Web application*. Set the consent screen to
-     **Internal** so only Bright Sky's Workspace accounts can sign in.
-   - **Microsoft:** [Entra admin center](https://entra.microsoft.com) → *App registrations → New
-     registration*, **single tenant**, *Web* redirect URI. Create a client secret under
-     *Certificates & secrets*. Copy the **Directory (tenant) ID**.
-3. Fill in `client_id`, `client_secret`, a random `cookie_secret` and the `[access]` section:
-   - `allowed_emails`: the recruiters who may use the app.
-   - `google_hosted_domain` (Google) or `microsoft_tenant_id` (Microsoft): **required**. They
-     stop personal Google accounts using a work address, and other Microsoft tenants claiming a
-     Bright Sky email.
-4. Serve the deployed site over **HTTPS** only.
+1. Create a free account at [auth0.com](https://auth0.com) and a tenant, e.g.
+   `brightsky-talent`. Use an account the team can hand to Bright Sky: at handoff, invite
+   Bright Sky as a tenant admin (*Settings → Tenant Members*) and remove the team members.
+2. *Applications → Create Application → Regular Web Application*. In its **Settings**:
+   - **Allowed Callback URLs** and **Allowed Logout URLs**: the site URL + `/oauth2callback`, one
+     per environment, comma-separated:
+     `http://localhost:8501/oauth2callback, https://<your-app>.streamlit.app/oauth2callback`
+   - Copy the **Domain**, **Client ID** and **Client Secret**.
+3. *Settings → Advanced*: turn on **RP-Initiated Logout End Session Endpoint Discovery**, so
+   *Sign out* also ends the Auth0 session.
+4. *Authentication → Database → Username-Password-Authentication*: keep sign-ups enabled. Under
+   *Applications*, make sure your application is enabled. Turning off social connections
+   (Google etc.) under *Authentication → Social* keeps everyone on email and password.
+5. Copy `.streamlit/secrets.toml.example` into the deployment's secrets (Streamlit Community
+   Cloud: *App settings → Secrets*) and fill in `[auth]`, `[auth.auth0]` and
+   `[access] admin_emails`. Set `redirect_uri` to the deployed URL + `/oauth2callback`.
 
-**How access is checked** (`services/auth.py`), on every page load:
+**How access is checked**, on every page load:
 
-- The provider's ID token is verified by Streamlit, and its claims are kept in a signed,
-  HTTP-only cookie for up to 30 days.
-- Google accounts must have a verified email and the Workspace domain; Microsoft accounts must
-  come from Bright Sky's tenant. Other providers are refused.
-- The email must be on `allowed_emails` or in `allowed_domains`. Removing someone from the list
-  locks them out immediately, even while their cookie is still valid.
-- The first account to sign in with an email is linked to it (`users` table). A different
-  account presenting the same email later, such as a deleted and recreated account, is refused.
-  To allow it, call `Storage().forget_user(email)`.
+- Streamlit verifies the ID token and keeps its claims in the cookie.
+- `services/auth.py` accepts only tokens from the Auth0 tenant in `server_metadata_url`, with a
+  verified email. An unverified email gets a "check your inbox" page.
+- The email must be in the `recruiters` table or `admin_emails`.
+- The first Auth0 account to sign in with an email is linked to it. A different account with
+  the same email later, such as one deleted and created again in Auth0, is refused until an
+  admin clicks *Reset link* for that recruiter.
 
-Refused sign-ins are logged on the server with the reason.
+Refused sign-ins and admin changes are logged on the server.
 
 ### Tests
 
@@ -252,7 +264,7 @@ This tool collects information about real people from public sources.
 | ---- | ------ | ---- |
 | AnaMkerval | [@AnaMkerval](https://github.com/AnaMkerval) | Worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback |
 | Zhongyu Hu | [@Zzznrz](https://github.com/Zzznrz) | Candidate extraction, source validation and pipeline reliability |
-| Jake Recharte | [@JakeRecharte](https://github.com/JakeRecharte) | Front-end design and build (Bright Sky brand restyle), job description upload (PDF/DOCX), saved candidates in Supabase/SQLite, recruiter sign-in (Google/Microsoft), privacy notice, design doc |
+| Jake Recharte | [@JakeRecharte](https://github.com/JakeRecharte) | Front-end design and build (Bright Sky brand restyle), job description upload (PDF/DOCX), saved candidates in Supabase/SQLite, recruiter sign-in (Auth0) and admin page, privacy notice, design doc |
 
 **Partner:** Bright Sky Recruiting (domain expertise, requirements, recruiter feedback)
 
