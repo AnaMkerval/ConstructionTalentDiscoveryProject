@@ -47,13 +47,21 @@ Results UI (app.py)
 
 ### Match score (0–100)
 
-| Component            | Max |
-| -------------------- | --: |
-| Role match           |  25 |
-| Required experience  |  35 |
-| Project type         |  20 |
-| Location             |  10 |
-| Public evidence      |  10 |
+| Component                 | Max | How it's scored                                                                                   |
+| ------------------------- | --: | ------------------------------------------------------------------------------------------------- |
+| Role match                |  25 | Searched title > alternative title > adjacent title, in the current title; less for a past role   |
+| Required experience       |  30 | Years in relevant dated roles against the required range, plus each other required criterion      |
+| Skills and certifications |  10 | Technical skills and certifications; preferred qualifications count half                          |
+| Project type              |  15 | Each project type found in the evidence (sector synonyms in `services/ranking_config.py`)         |
+| Location                  |  10 | Same city > same state > elsewhere. An inferred location gets half credit                         |
+| Public evidence           |  10 | Distinct sites with verified facts. Company pages, news and licensing boards count more than profiles |
+
+A requirement found only in the model's inferences gets half credit. A part that doesn't apply to
+the role (for example, no project types given) shows as N/A and is left out, and the total is
+rescaled so every search is scored out of 100. Ties go to the candidate with more verified facts,
+then higher confidence. Candidates whose current title matches an exclusion are hidden, and the
+results list them under "hidden by the role's exclusions". Weights and synonyms are in
+`services/ranking_config.py`.
 
 ## Tech stack
 
@@ -240,6 +248,7 @@ Then open http://localhost:8501.
 │   ├── candidate_service.py     # Candidate extraction (facts / inferences / unknowns)
 │   ├── candidate_identity.py    # Stable candidate IDs across searches
 │   ├── ranking_service.py       # Fixed-rule scoring and score explanations
+│   ├── ranking_config.py        # Score weights, sector and skill synonyms, states
 │   └── storage.py               # Searches, candidates and feedback (Supabase Postgres or SQLite)
 ├── tests/                       # pytest suite
 ├── requirements.txt

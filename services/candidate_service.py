@@ -24,10 +24,19 @@ class Inference(BaseModel):
     source_url: str
 
 
+class Role(BaseModel):
+    title: str
+    employer: str
+    start: str
+    end: str
+    source_url: str
+
+
 class CandidateResult(BaseModel):
     name: str
     professional_identity: str
     location: str
+    location_verified: bool
     confidence: str
     match_summary: str
     match_reasons: list[str]
@@ -202,6 +211,7 @@ Return only valid JSON using this format:
       "name": "",
       "professional_identity": "",
       "location": "",
+      "location_verified": false,
       "confidence": "high, medium, or low",
       "match_summary": "",
       "match_reasons": [],
@@ -217,6 +227,15 @@ Return only valid JSON using this format:
         {{
           "claim": "",
           "reasoning": "",
+          "source_url": ""
+        }}
+      ],
+      "experience": [
+        {{
+          "title": "",
+          "employer": "",
+          "start": "",
+          "end": "",
           "source_url": ""
         }}
       ],
@@ -248,8 +267,17 @@ Important rules:
 13. Every verified fact must include evidence and an exact source URL
     copied from the sources above.
 14. Use only URLs provided above.
-15. Return up to {max_candidates} possible candidates, strongest matches first.
-16. Return JSON only.
+15. Set location to where the person lives or works. Set
+    location_verified to true only when a source states it (for
+    example, a profile location). If you inferred it, or it is only
+    where a project was built, set location_verified to false.
+16. List each job the sources show in experience, with title,
+    employer, and start and end exactly as written (for example,
+    "Jan 2009", "2015" or "Present"). Leave start or end empty when
+    the source gives no date. Never guess dates. Use the URL of the
+    source that shows the job.
+17. Return up to {max_candidates} possible candidates, strongest matches first.
+18. Return JSON only.
 """
 
     client = gemini_client(api_key)
@@ -325,6 +353,21 @@ Important rules:
             continue
 
         candidate["verified_facts"] = verified_facts
+
+        experience = candidate.get("experience", [])
+        candidate["experience"] = [
+            {
+                **role,
+                "source_url": allowed_source_urls[
+                    normalize_source_url(role.get("source_url", ""))
+                ]
+            }
+            for role in (experience if isinstance(experience, list) else [])
+            if isinstance(role, dict)
+            and str(role.get("title", "")).strip()
+            and normalize_source_url(role.get("source_url", ""))
+            in allowed_source_urls
+        ]
 
         name_key = " ".join(
             name.lower().split()
@@ -412,6 +455,27 @@ def merge_candidate(existing: dict, duplicate: dict) -> None:
         if claim and claim not in known_claims:
             known_claims.add(claim)
             existing.setdefault("verified_facts", []).append(fact)
+
+    known_roles = {
+        (
+            str(role.get("title", "")).strip().lower(),
+            str(role.get("employer", "")).strip().lower()
+        )
+        for role in existing.get("experience", [])
+    }
+
+    for role in duplicate.get("experience", []):
+        key = (
+            str(role.get("title", "")).strip().lower(),
+            str(role.get("employer", "")).strip().lower()
+        )
+        if key not in known_roles:
+            known_roles.add(key)
+            existing.setdefault("experience", []).append(role)
+
+    if duplicate.get("location_verified") and not existing.get("location_verified"):
+        existing["location"] = duplicate.get("location", existing.get("location"))
+        existing["location_verified"] = True
 
     for source in duplicate.get("sources", []):
         if source not in existing.setdefault("sources", []):

@@ -84,7 +84,7 @@ Limits found in the prototype:
 | 5 | One blocking call with a spinner | `app.py` | Searches take a long time (up to 30 web searches plus several LLM calls) with no progress shown |
 | 6 | Raw exceptions shown to users | `app.py` | Confusing, and may leak internals |
 | 7 | Candidate data is a loose `dict` | `services/candidate_service.py` | No contract between front end and back end |
-| 8 | Project-type synonyms are hardcoded for one sector only | `services/ranking_service.py` | Ranking favors that one market sector over every other project type |
+| 8 | ~~Project-type synonyms are hardcoded for one sector only~~ Fixed in #15: sector synonyms are in `services/ranking_config.py` | `services/ranking_service.py` | Ranking favors that one market sector over every other project type |
 
 ## 6. Front-end options
 
@@ -124,8 +124,9 @@ unchanged.
    `Fact`, `Inference`, `ScoreExplanation`, `SearchResult`.
 4. Give each candidate a stable ID, such as a hash of the normalized name, employer and primary
    source URL.
-5. Move the project-type synonyms in `ranking_service.py` into a config covering every market
-   sector Bright Sky recruits for.
+5. ~~Move the project-type synonyms in `ranking_service.py` into a config covering every market
+   sector Bright Sky recruits for.~~ Done in #15 (`services/ranking_config.py`); confirm the
+   sectors with Bright Sky (section 12, question 1).
 
 ### 7.2 API (draft)
 
@@ -209,8 +210,9 @@ requirements came from the document in the requirements review step.
 ### 8.3 Candidate card and evidence panel
 
 - **Header:** name, current title, employer and company type, location
-- **Match score** with a stacked bar for the five components: role match 25, required experience
-  35, project type 20, location 10, public evidence 10
+- **Match score** with a bar for each of the six components: role match 25, required experience
+  30, skills and certifications 10, project type 15, location 10, public evidence 10. Components
+  that don't apply show N/A and the total is rescaled to 100
 - **Project history:** each project the candidate is linked to, with sector, scope, their role and
   a source link. This is the main evidence a construction recruiter scans for.
 - **Evidence sections**, visually distinct, each claim with a source link:
