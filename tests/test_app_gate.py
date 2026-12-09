@@ -70,7 +70,7 @@ def seed_saved(db_url, email, name="Dana Lee"):
     ranked = assign_candidate_ids([{"name": name, "sources": [f"https://example.com/{name}"]}])
     search_id = storage.create_search(email, role_description="super", location="San Diego",
                                       requirements={}, ranked_candidates=ranked)
-    storage.set_feedback(email, search_id, ranked[0]["id"], "saved")
+    storage.save(email, search_id, ranked[0]["id"])
 
 
 def add(db_url, *emails, is_admin=False):
@@ -177,3 +177,22 @@ def test_privacy_notice_is_shown_before_sign_in(db_url):
     assert "bs-privacy" in text
     assert "One sign-in cookie" in text
     assert "Gemini" in text
+
+
+def test_saved_candidates_are_filed_under_their_search(db_url):
+    add(db_url, "jane@brightsky.example")
+    seed_saved(db_url, "jane@brightsky.example", "Dana Lee")
+    storage = Storage(db_url)
+    storage.create_search("jane@brightsky.example", role_description="Project manager",
+                          location="Austin", requirements={}, ranked_candidates=[])
+
+    at = run(user=auth0_user(), secrets=SECRETS)
+    next(b for b in at.button if b.label == "Saved (1)").click().run()
+    assert not at.exception, at.exception
+    assert "1 saved candidate" in page_text(at)
+    assert "Dana Lee" not in page_text(at)           # collapsed until the card is clicked
+
+    next(b for b in at.button if b.label.startswith("Show saved candidates for super")).click().run()
+    assert not at.exception, at.exception
+    assert "Dana Lee" in page_text(at)
+    assert "Remove from this search" in labels(at)

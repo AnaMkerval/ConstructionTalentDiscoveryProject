@@ -12,7 +12,7 @@ from services.search_service import search_public_web
 from services.candidate_service import MAX_CANDIDATES, extract_candidates
 from services.ranking_service import score_and_rank, unrecognized_city
 from services.candidate_identity import assign_candidate_ids
-from services.storage import Storage
+from services.storage import NOT_RELEVANT_REASONS, NOTE_MAX_LENGTH, Storage
 from services.auth import check_identity, email_set, issuer_from_metadata_url, normalize_email
 from services.api_keys import (
     GEMINI_KEY_NAME,
@@ -97,6 +97,10 @@ header[data-testid="stHeader"] { background: transparent; }
 .bs-pill.sky { background: #E8F6FC; color: #1C76A3; }
 .bs-pill.orange { background: #FFF1E7; color: #B4501A; }
 .bs-muted { color: var(--bs-muted); }
+.bs-note {
+    margin: .4rem 0 0; padding: .45rem .7rem; border-left: 3px solid #B4501A;
+    background: #FFF8F2; font-size: .86rem; white-space: pre-wrap;
+}
 
 /* Nav */
 .bs-nav { display: flex; align-items: center; gap: .75rem; min-height: 44px; }
@@ -133,6 +137,23 @@ div[class*="st-key-cand_"] {
     padding: 1.4rem 1.5rem 1.1rem; transition: box-shadow .15s ease, border-color .15s ease;
 }
 div[class*="st-key-cand_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30px -14px rgba(27,20,100,.18); }
+
+/* Saved candidates, filed by search: the whole card toggles its list */
+div[class*="st-key-saved_search_"] {
+    position: relative; background: #fff; border: 1px solid var(--bs-line); border-radius: 16px;
+    padding: 1rem 1.25rem; gap: 0; transition: box-shadow .15s ease, border-color .15s ease;
+}
+div[class*="st-key-saved_search_"]:hover { border-color: #CFE9F7; box-shadow: 0 10px 30px -14px rgba(27,20,100,.18); }
+div[class*="st-key-saved_toggle_"] { position: absolute; inset: 0; margin: 0; z-index: 1; }
+div[class*="st-key-saved_toggle_"] button { width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+div[class*="st-key-saved_toggle_"] button:focus-visible { opacity: 1; background: transparent; }
+div[class*="st-key-saved_list_"] { padding-left: 1rem; border-left: 3px solid #E8F6FC; margin-left: .5rem; }
+.bs-saved-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.bs-saved-head h4 { font-family: var(--bs-display); font-weight: 800; font-size: 1.1rem; color: var(--bs-navy); margin: 0 0 .15rem; padding: 0; letter-spacing: -.01em; }
+.bs-saved-head p { margin: 0; color: var(--bs-muted); font-size: .88rem; }
+.bs-saved-side { display: flex; align-items: center; gap: .75rem; flex-shrink: 0; }
+.bs-chevron { font-size: 1.3rem; line-height: 1; color: var(--bs-navy); transition: transform .15s ease; }
+.bs-chevron.open { transform: rotate(180deg); }
 
 .bs-cand-head { display: flex; gap: 1.25rem; align-items: flex-start; justify-content: space-between; }
 .bs-cand-head h3 { font-family: var(--bs-display); font-weight: 800; font-size: 1.4rem; color: var(--bs-navy); margin: 0 0 .2rem; padding: 0; letter-spacing: -.02em; }
@@ -213,13 +234,20 @@ st.html(STYLES)
 if "candidates" not in st.session_state:
     st.session_state.candidates = []
 
+if "saved_ids" not in st.session_state:
+    # IDs of the candidates saved from the current search.
+    st.session_state.saved_ids = set()
+
+if "feedback_details" not in st.session_state:
+    # {candidate_id: {"reason", "note"}} for Not relevant ratings that have them.
+    st.session_state.feedback_details = {}
+
 if "document" not in st.session_state:
     # {"file_id", "name", "method", "page_count", "truncated"}
     st.session_state.document = None
 
 
 DECISION_LABELS = {
-    "saved": "Saved",
     "relevant": "Relevant",
     "not_relevant": "Not relevant",
 }
@@ -233,26 +261,81 @@ def get_storage():
 storage = get_storage()
 
 
-def record_feedback(candidate_id, decision):
-    """Toggle a decision for the current search and store it."""
-
+def current_search_id():
     search_id = st.session_state.search_id
     if not search_id:
         st.toast("This search wasn't saved, so choices can't be recorded.", icon=":material/error:")
+    return search_id
+
+
+def toggle_save(candidate_id):
+    """Save or unsave a candidate from the current search. Ratings are untouched."""
+
+    search_id = current_search_id()
+    if not search_id:
+        return
+
+    try:
+        if candidate_id in st.session_state.saved_ids:
+            storage.unsave_from_search(user, search_id, candidate_id)
+            st.session_state.saved_ids.discard(candidate_id)
+        else:
+            storage.save(user, search_id, candidate_id)
+            st.session_state.saved_ids.add(candidate_id)
+    except Exception:
+        st.toast("Couldn't save that choice. Please try again.", icon=":material/error:")
+        return
+
+    st.session_state.saved_count = None
+
+
+def record_feedback(candidate_id, decision, reason=None, note=None):
+    """Toggle a rating for the current search and store it. Saves are untouched."""
+
+    search_id = current_search_id()
+    if not search_id:
         return
 
     try:
         if st.session_state.feedback.get(candidate_id) == decision:
             storage.clear_feedback(user, search_id, candidate_id)
             st.session_state.feedback.pop(candidate_id, None)
+            st.session_state.feedback_details.pop(candidate_id, None)
         else:
-            storage.set_feedback(user, search_id, candidate_id, decision)
+            storage.set_feedback(user, search_id, candidate_id, decision, reason=reason, note=note)
             st.session_state.feedback[candidate_id] = decision
+            note = (note or "").strip() or None
+            if reason or note:
+                st.session_state.feedback_details[candidate_id] = {"reason": reason, "note": note}
+            else:
+                st.session_state.feedback_details.pop(candidate_id, None)
     except Exception:
         st.toast("Couldn't save that choice. Please try again.", icon=":material/error:")
-        return
 
-    st.session_state.saved_count = None
+
+@st.dialog("Mark as not relevant")
+def ask_not_relevant_reason(candidate_id, name):
+    """Ask why before marking a candidate Not relevant. The reason is optional."""
+
+    st.html(f"<p>Why isn't <b>{escape(str(name))}</b> a fit for this search?</p>")
+    reason = st.pills(
+        "Reason",
+        options=list(NOT_RELEVANT_REASONS),
+        format_func=NOT_RELEVANT_REASONS.get,
+        key=f"reason_{candidate_id}",
+        label_visibility="collapsed",
+    )
+    note = st.text_area(
+        "Note",
+        key=f"note_{candidate_id}",
+        max_chars=NOTE_MAX_LENGTH,
+        placeholder="Anything else? For example, retired in 2023.",
+    )
+    st.caption("Both optional. They help us check and improve the ranking.")
+
+    if st.button("Mark not relevant", type="primary", icon=":material/thumb_down:", width="stretch"):
+        record_feedback(candidate_id, "not_relevant", reason=reason, note=note)
+        st.rerun()
 
 
 def safe_url(url):
@@ -351,25 +434,38 @@ def render_items(items, mark_class, mark, title_field="", body_field="", link_la
     st.html("".join(rows))
 
 
-def render_candidate(candidate, index, show_buttons=True, decision=None):
+def render_candidate(candidate, index, show_buttons=True, key_suffix="saved"):
+    """A candidate card. With show_buttons, it's in the current search's results;
+    without, it's in the Saved list, filed under one search (key_suffix keeps the
+    same person's cards apart when they were saved for more than one search)."""
 
     name = candidate.get("name", "Unnamed candidate")
     score = candidate.get("match_score", 0) or 0
     cid = candidate.get("id") or f"idx{index}"
-    if decision is None:
+    if show_buttons:
+        saved = cid in st.session_state.saved_ids
         decision = st.session_state.feedback.get(cid)
+        details = st.session_state.feedback_details.get(cid) or {}
+    else:
+        saved, decision, details = True, None, {}
     current_feedback = DECISION_LABELS.get(decision)
+    if decision == "not_relevant" and details.get("reason") in NOT_RELEVANT_REASONS:
+        current_feedback += f" · {NOT_RELEVANT_REASONS[details['reason']]}"
+    note = details.get("note") if decision == "not_relevant" else None
     sources = candidate.get("sources", []) or []
 
-    with st.container(key=f"cand_{cid}_{'list' if show_buttons else 'saved'}"):
+    with st.container(key=f"cand_{cid}_{'list' if show_buttons else key_suffix}"):
 
         tags = []
         if candidate.get("location"):
             tags.append(f'<span class="bs-pill">📍 {escape(str(candidate["location"]))}</span>')
         tags.append(f'<span class="bs-pill">{len(sources)} source{"s" if len(sources) != 1 else ""}</span>')
+        if saved:
+            tags.append('<span class="bs-pill sky">Saved</span>')
         if current_feedback:
-            tone = "orange" if current_feedback == "Not relevant" else "sky"
+            tone = "orange" if decision == "not_relevant" else "sky"
             tags.append(f'<span class="bs-pill {tone}">{escape(current_feedback)}</span>')
+        note_html = f'<p class="bs-note">Note: {escape(str(note))}</p>' if note else ""
 
         identity = candidate.get("professional_identity", "Construction professional")
         summary = candidate.get("match_summary", "No summary available.")
@@ -387,6 +483,7 @@ def render_candidate(candidate, index, show_buttons=True, decision=None):
               </div>
             </div>
             <p class="bs-summary">{escape(str(summary))}</p>
+            {note_html}
             """
         )
 
@@ -484,26 +581,35 @@ def render_candidate(candidate, index, show_buttons=True, decision=None):
 
         if show_buttons:
             choices = [
-                ("saved", "Saved" if decision == "saved" else "Save", ":material/bookmark:", "save"),
-                ("relevant", "Relevant", ":material/thumb_up:", "relevant"),
-                ("not_relevant", "Not relevant", ":material/thumb_down:", "irrelevant"),
+                ("saved", "Saved" if saved else "Save", ":material/bookmark:", "save", saved),
+                ("relevant", "Relevant", ":material/thumb_up:", "relevant", decision == "relevant"),
+                ("not_relevant", "Not relevant", ":material/thumb_down:", "irrelevant",
+                 decision == "not_relevant"),
             ]
             columns = st.columns([1, 1, 1, 2])
-            for column, (value, label, icon, prefix) in zip(columns, choices):
+            for column, (value, label, icon, prefix, active) in zip(columns, choices):
                 with column:
                     if st.button(
                         label,
                         key=f"{prefix}_{cid}",
                         icon=icon,
-                        type="primary" if decision == value else "secondary",
-                        help="Click again to undo" if decision == value else None,
+                        type="primary" if active else "secondary",
+                        help="Click again to undo" if active else None,
                         width="stretch"
                     ):
-                        record_feedback(cid, value)
-                        st.rerun()
+                        if value == "saved":
+                            toggle_save(cid)
+                            st.rerun()
+                        elif value == "not_relevant" and not active:
+                            ask_not_relevant_reason(cid, name)
+                        else:
+                            record_feedback(cid, value)
+                            st.rerun()
 
 
-def search_label(search):
+def search_heading(search):
+    """(title, details) for a saved search's card: what the role was, where and when."""
+
     title = (search.get("title") or "").strip()
     if not title:
         first_line = (search.get("role_description") or "").strip().splitlines()
@@ -512,51 +618,81 @@ def search_label(search):
         title = title[:67].rstrip() + "…"
     location = (search.get("location") or "").strip()
     searched_at = search.get("searched_at")
-    when = f"{searched_at:%b} {searched_at.day}, {searched_at.year}" if searched_at else ""
-    return " · ".join(part for part in (title, location, when) if part)
+    when = f"Searched {searched_at:%b} {searched_at.day}, {searched_at.year}" if searched_at else ""
+    return title, " · ".join(part for part in (location, when) if part)
 
 
 @st.dialog("Saved candidates", width="large", on_dismiss="rerun")
 def show_saved_candidates():
 
     try:
-        saved = storage.saved_candidates(user)
+        groups = storage.saved_by_search(user)
     except Exception:
         st.error("Couldn't load saved candidates. Please try again.")
         return
 
-    if not saved:
+    if not groups:
         st.info("You have not saved any candidates yet.")
         return
 
-    st.caption(f"{len(saved)} saved, from every search you've run. Most recent first.")
+    open_searches = st.session_state.setdefault("open_saved_searches", set())
+    st.caption(
+        f"{len(groups)} search{'es' if len(groups) != 1 else ''} with saved candidates. "
+        "Click a search to see who you saved for it."
+    )
 
-    for index, entry in enumerate(saved):
-        candidate = entry["candidate"]
-        render_candidate(candidate, index, show_buttons=False, decision="saved")
+    for group in groups:
+        search = group["search"]
+        search_id = search["search_id"]
+        entries = group["candidates"]
+        is_open = search_id in open_searches
+        title, details = search_heading(search)
+        count = len(entries)
 
-        searches_text = "; ".join(search_label(search) for search in entry["saved_from"])
-        info_column, remove_column = st.columns([4, 1], vertical_alignment="center")
-        with info_column:
-            st.caption(f":material/history: Saved from: {searches_text}")
-        with remove_column:
+        with st.container(key=f"saved_search_{search_id}"):
+            st.html(
+                f"""
+                <div class="bs-saved-head">
+                  <div>
+                    <h4>{escape(title)}</h4>
+                    <p>{escape(details)}</p>
+                  </div>
+                  <div class="bs-saved-side">
+                    <span class="bs-pill sky">{count} saved candidate{"s" if count != 1 else ""}</span>
+                    <span class="bs-chevron{" open" if is_open else ""}">⌄</span>
+                  </div>
+                </div>
+                """
+            )
             if st.button(
-                "Remove",
-                key=f"unsave_{candidate.get('id', index)}",
-                icon=":material/bookmark_remove:",
-                width="stretch"
+                f"{'Hide' if is_open else 'Show'} saved candidates for {title}",
+                key=f"saved_toggle_{search_id}",
             ):
-                try:
-                    storage.unsave(user, candidate.get("id"))
-                    st.session_state.feedback = {
-                        cid: decision
-                        for cid, decision in st.session_state.feedback.items()
-                        if not (cid == candidate.get("id") and decision == "saved")
-                    }
-                    st.session_state.saved_count = None
-                except Exception:
-                    st.toast("Couldn't remove that candidate. Please try again.", icon=":material/error:")
+                open_searches.symmetric_difference_update({search_id})
                 st.rerun(scope="fragment")
+
+        if not is_open:
+            continue
+
+        with st.container(key=f"saved_list_{search_id}"):
+            for index, entry in enumerate(entries):
+                candidate = entry["candidate"]
+                candidate_id = candidate.get("id")
+                render_candidate(candidate, index, show_buttons=False, key_suffix=f"saved_{search_id}")
+
+                if st.button(
+                    "Remove from this search",
+                    key=f"unsave_{search_id}_{candidate_id or index}",
+                    icon=":material/bookmark_remove:",
+                ):
+                    try:
+                        storage.unsave_from_search(user, search_id, candidate_id)
+                        if search_id == st.session_state.search_id:
+                            st.session_state.saved_ids.discard(candidate_id)
+                        st.session_state.saved_count = None
+                    except Exception:
+                        st.toast("Couldn't remove that candidate. Please try again.", icon=":material/error:")
+                    st.rerun(scope="fragment")
 
 
 def is_invalid_key_error(error):
@@ -813,6 +949,8 @@ if st.session_state.get("session_user") != user:
     st.session_state.candidates = []
     st.session_state.excluded = []
     st.session_state.feedback = {}
+    st.session_state.feedback_details = {}
+    st.session_state.saved_ids = set()
     st.session_state.saved_count = None
     try:
         latest = storage.latest_search(user)
@@ -822,6 +960,8 @@ if st.session_state.get("session_user") != user:
         st.session_state.search_id = latest["id"]
         st.session_state.candidates = latest["candidates"]
         st.session_state.feedback = storage.feedback_for_search(user, latest["id"])
+        st.session_state.feedback_details = storage.feedback_details_for_search(user, latest["id"])
+        st.session_state.saved_ids = storage.saved_for_search(user, latest["id"])
 
 
 # ---------------------------------------------------------------- Recruiters (admin)
@@ -1146,6 +1286,8 @@ with st.container(key="search_panel"):
                 st.session_state.candidates = candidates
                 st.session_state.excluded = ranking.excluded
                 st.session_state.feedback = {}
+                st.session_state.feedback_details = {}
+                st.session_state.saved_ids = set()
                 st.session_state.used_fallback = used_fallback
 
                 try:

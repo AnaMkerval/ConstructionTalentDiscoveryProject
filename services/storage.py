@@ -41,7 +41,22 @@ load_dotenv()
 DATABASE_URL_NAME = "DATABASE_URL"
 DEFAULT_SQLITE_PATH = Path(__file__).resolve().parent.parent / "data" / "talent_discovery.db"
 
-DECISIONS = ("saved", "relevant", "not_relevant")
+# A recruiter's rating of a candidate in a search. Saving is separate (the
+# saves table), so a candidate can be saved and rated at once.
+DECISIONS = ("relevant", "not_relevant")
+
+# Why a recruiter marked a candidate Not relevant: stored code -> label.
+NOT_RELEVANT_REASONS = {
+    "wrong_role": "Wrong role or level",
+    "wrong_location": "Wrong location",
+    "not_enough_experience": "Not enough experience",
+    "wrong_project_types": "Wrong project types",
+    "outdated_info": "Outdated or wrong info",
+    "duplicate": "Duplicate",
+    "other": "Other",
+}
+
+NOTE_MAX_LENGTH = 1000
 
 
 metadata = MetaData()
@@ -86,6 +101,18 @@ feedback = Table(
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("user_email", "candidate_id", "search_id", name="uq_feedback_user_candidate_search"),
+)
+
+# The recruiter's shortlist: one row per candidate saved from a search.
+saves = Table(
+    "saves",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("user_email", String(320), nullable=False, index=True),
+    Column("search_id", String(36), ForeignKey("searches.id", ondelete="CASCADE"), nullable=False),
+    Column("candidate_id", String(32), nullable=False, index=True),
+    Column("saved_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("user_email", "candidate_id", "search_id", name="uq_saves_user_candidate_search"),
 )
 
 
@@ -153,6 +180,7 @@ class Storage:
             )
 
         metadata.create_all(self.engine)
+        self._move_saves_out_of_feedback()
 
         if self.engine.dialect.name == "postgresql":
             # No policies: Supabase's anon/authenticated API keys get no access.
@@ -160,6 +188,34 @@ class Storage:
             with self.engine.begin() as connection:
                 for table in metadata.sorted_tables:
                     connection.execute(text(f'ALTER TABLE "{table.name}" ENABLE ROW LEVEL SECURITY'))
+
+    def _move_saves_out_of_feedback(self) -> None:
+        """Saves used to be a feedback decision; move any such rows to the saves table.
+
+        A moved row becomes a save with no rating. Safe to run at every start.
+        """
+
+        with self.engine.begin() as connection:
+            old = connection.execute(
+                select(feedback.c.user_email, feedback.c.search_id,
+                       feedback.c.candidate_id, feedback.c.updated_at)
+                .where(feedback.c.decision == "saved")
+            ).mappings().all()
+            if not old:
+                return
+
+            already = set(connection.execute(
+                select(saves.c.user_email, saves.c.search_id, saves.c.candidate_id)
+            ).all())
+            rows = [
+                {"user_email": row["user_email"], "search_id": row["search_id"],
+                 "candidate_id": row["candidate_id"], "saved_at": row["updated_at"]}
+                for row in old
+                if (row["user_email"], row["search_id"], row["candidate_id"]) not in already
+            ]
+            if rows:
+                connection.execute(saves.insert(), rows)
+            connection.execute(delete(feedback).where(feedback.c.decision == "saved"))
 
     # ------------------------------------------------------------ recruiters
 
@@ -343,6 +399,22 @@ class Storage:
 
         return {candidate_id: decision for candidate_id, decision in rows}
 
+    def feedback_details_for_search(self, user_email, search_id) -> dict[str, dict]:
+        """{candidate_id: {"reason", "note"}} for ratings in one of the user's searches
+        that have a reason or a note."""
+
+        user = _user(user_email)
+
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(feedback.c.candidate_id, feedback.c.reason, feedback.c.note)
+                .where(feedback.c.user_email == user)
+                .where(feedback.c.search_id == search_id)
+                .where(feedback.c.reason.is_not(None) | feedback.c.note.is_not(None))
+            ).all()
+
+        return {cid: {"reason": reason, "note": note} for cid, reason, note in rows}
+
     def set_feedback(
         self,
         user_email,
@@ -352,12 +424,21 @@ class Storage:
         reason: str | None = None,
         note: str | None = None,
     ) -> None:
-        """Record a decision. Clicking again replaces the earlier one."""
+        """Rate a candidate. Rating again replaces the earlier rating, reason and note.
+
+        A reason and a note can only go with not_relevant. Saving is separate.
+        """
 
         user = _user(user_email)
 
         if decision not in DECISIONS:
             raise ValueError(f"Unknown decision: {decision!r}")
+        note = str(note).strip()[:NOTE_MAX_LENGTH] if note is not None else ""
+        note = note or None
+        if (reason is not None or note is not None) and decision != "not_relevant":
+            raise ValueError("Only a Not relevant decision takes a reason or note")
+        if reason is not None and reason not in NOT_RELEVANT_REASONS:
+            raise ValueError(f"Unknown reason: {reason!r}")
 
         with self.engine.begin() as connection:
             self._require_own_candidate(connection, user, search_id, candidate_id)
@@ -391,6 +472,7 @@ class Storage:
             ))
 
     def clear_feedback(self, user_email, search_id, candidate_id) -> None:
+        """Remove the user's rating of a candidate in a search. Saves are kept."""
 
         user = _user(user_email)
 
@@ -417,23 +499,73 @@ class Storage:
 
     # ------------------------------------------------------------ shortlist
 
+    def saved_for_search(self, user_email, search_id) -> set[str]:
+        """IDs of the candidates the user saved from one of their searches."""
+
+        user = _user(user_email)
+
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(saves.c.candidate_id)
+                .where(saves.c.user_email == user)
+                .where(saves.c.search_id == search_id)
+            ).scalars().all()
+
+        return set(rows)
+
+    def save(self, user_email, search_id, candidate_id) -> None:
+        """Add a candidate to the user's shortlist. Saving twice is harmless."""
+
+        user = _user(user_email)
+
+        with self.engine.begin() as connection:
+            self._require_own_candidate(connection, user, search_id, candidate_id)
+
+            if self.engine.dialect.name == "postgresql":
+                from sqlalchemy.dialects.postgresql import insert
+            else:
+                from sqlalchemy.dialects.sqlite import insert
+
+            connection.execute(
+                insert(saves)
+                .values(user_email=user, search_id=search_id,
+                        candidate_id=candidate_id, saved_at=_now())
+                .on_conflict_do_nothing(index_elements=["user_email", "candidate_id", "search_id"])
+            )
+
+    def unsave_from_search(self, user_email, search_id, candidate_id) -> None:
+        """Undo saving a candidate from one search. Ratings are kept."""
+
+        user = _user(user_email)
+
+        with self.engine.begin() as connection:
+            connection.execute(
+                delete(saves)
+                .where(saves.c.user_email == user)
+                .where(saves.c.search_id == search_id)
+                .where(saves.c.candidate_id == candidate_id)
+            )
+
     def saved_count(self, user_email) -> int:
 
         user = _user(user_email)
 
         with self.engine.connect() as connection:
             return connection.execute(
-                select(func.count(func.distinct(feedback.c.candidate_id)))
-                .where(feedback.c.user_email == user)
-                .where(feedback.c.decision == "saved")
+                select(func.count(func.distinct(saves.c.candidate_id)))
+                .where(saves.c.user_email == user)
             ).scalar_one()
 
-    def saved_candidates(self, user_email) -> list[dict]:
-        """One entry per saved person, most recently saved first.
+    def saved_by_search(self, user_email) -> list[dict]:
+        """The user's saved candidates, filed under the search each was saved for.
 
-        Each entry: {"candidate": latest stored payload,
-                     "saved_from": [{"search_id", "title", "role_description",
-                                     "location", "searched_at", "saved_at"}]}
+        Searches come most recently saved-to first; within a search, candidates
+        come most recently saved first. A person saved for two searches is
+        listed under both.
+
+        Each entry: {"search": {"search_id", "title", "role_description",
+                                "location", "searched_at"},
+                     "candidates": [{"candidate": stored payload, "saved_at"}]}
         """
 
         user = _user(user_email)
@@ -441,8 +573,8 @@ class Storage:
         with self.engine.connect() as connection:
             rows = connection.execute(
                 select(
-                    feedback.c.candidate_id,
-                    feedback.c.updated_at,
+                    saves.c.candidate_id,
+                    saves.c.saved_at,
                     candidates.c.payload_json,
                     searches.c.id.label("search_id"),
                     searches.c.title,
@@ -450,46 +582,46 @@ class Storage:
                     searches.c.location,
                     searches.c.created_at,
                 )
-                .join(candidates, (candidates.c.search_id == feedback.c.search_id)
-                      & (candidates.c.id == feedback.c.candidate_id))
-                .join(searches, searches.c.id == feedback.c.search_id)
-                .where(feedback.c.user_email == user)
+                .join(candidates, (candidates.c.search_id == saves.c.search_id)
+                      & (candidates.c.id == saves.c.candidate_id))
+                .join(searches, searches.c.id == saves.c.search_id)
+                .where(saves.c.user_email == user)
                 .where(searches.c.user_email == user)
-                .where(feedback.c.decision == "saved")
-                .order_by(feedback.c.updated_at.desc())
+                .order_by(saves.c.saved_at.desc(), saves.c.candidate_id)
             ).mappings().all()
 
-        by_candidate: dict[str, dict] = {}
+        by_search: dict[str, dict] = {}
 
         for row in rows:
-            entry = by_candidate.get(row["candidate_id"])
-            if entry is None:
-                entry = by_candidate[row["candidate_id"]] = {
-                    "candidate": json.loads(row["payload_json"]),
-                    "saved_from": [],
+            group = by_search.get(row["search_id"])
+            if group is None:
+                group = by_search[row["search_id"]] = {
+                    "search": {
+                        "search_id": row["search_id"],
+                        "title": row["title"],
+                        "role_description": row["role_description"],
+                        "location": row["location"],
+                        "searched_at": row["created_at"],
+                    },
+                    "candidates": [],
                 }
-            entry["saved_from"].append({
-                "search_id": row["search_id"],
-                "title": row["title"],
-                "role_description": row["role_description"],
-                "location": row["location"],
-                "searched_at": row["created_at"],
-                "saved_at": row["updated_at"],
+            group["candidates"].append({
+                "candidate": json.loads(row["payload_json"]),
+                "saved_at": row["saved_at"],
             })
 
-        return list(by_candidate.values())
+        return list(by_search.values())
 
     def unsave(self, user_email, candidate_id) -> None:
-        """Remove a person from the user's shortlist in every search."""
+        """Remove a person from the user's shortlist in every search. Ratings are kept."""
 
         user = _user(user_email)
 
         with self.engine.begin() as connection:
             connection.execute(
-                delete(feedback)
-                .where(feedback.c.user_email == user)
-                .where(feedback.c.candidate_id == candidate_id)
-                .where(feedback.c.decision == "saved")
+                delete(saves)
+                .where(saves.c.user_email == user)
+                .where(saves.c.candidate_id == candidate_id)
             )
 
     # ------------------------------------------------------------ data deletion (admin)
@@ -502,6 +634,7 @@ class Storage:
 
         with self.engine.begin() as connection:
             connection.execute(delete(feedback).where(feedback.c.candidate_id == candidate_id))
+            connection.execute(delete(saves).where(saves.c.candidate_id == candidate_id))
             result = connection.execute(delete(candidates).where(candidates.c.id == candidate_id))
 
         return result.rowcount
@@ -515,6 +648,7 @@ class Storage:
         with self.engine.begin() as connection:
             old = select(searches.c.id).where(searches.c.created_at < cutoff)
             connection.execute(delete(feedback).where(feedback.c.search_id.in_(old)))
+            connection.execute(delete(saves).where(saves.c.search_id.in_(old)))
             connection.execute(delete(candidates).where(candidates.c.search_id.in_(old)))
             result = connection.execute(delete(searches).where(searches.c.created_at < cutoff))
 
