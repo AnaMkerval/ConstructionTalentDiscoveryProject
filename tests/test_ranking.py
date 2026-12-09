@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from services.ranking_service import (
+    is_screening,
     candidate_years,
     parse_place,
     rank_candidates,
@@ -493,3 +494,70 @@ def test_stated_maximum_still_applies():
     part = laborer("Up to 3 years of experience")
     assert part["points"] < 30
     assert "up to 3 years" in part["detail"]
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("High school diploma or equivalent", True),
+    ("Ability to lift 50 lbs", True),
+    ("Ability to work in a team environment", True),
+    ("Willingness to learn and take direction", True),
+    ("Valid driver's license", True),
+    ("Must pass a background check", True),
+    ("Basic computer proficiency", True),
+    ("Familiarity with hand and power tools", False),
+    ("Ability to read blueprints", False),
+    ("OSHA 30", False),
+])
+def test_is_screening(text, expected):
+    assert is_screening(text) is expected
+
+
+SCREENED_ROLE = {
+    "role_family": "General Laborer",
+    "must_have": ["High school diploma or equivalent", "Ability to lift heavy objects"],
+}
+
+
+def screened(person):
+    return rank_candidates([person], SCREENED_ROLE, today=TODAY)[0]["score_explanation"]["required_experience"]
+
+
+def test_unknown_screening_gets_half():
+    part = screened(candidate("U", "General Laborer", [("Laborer", "General Laborer", LINKEDIN + "u")]))
+    assert part["points"] == 15
+    assert "ask on the call" in part["detail"]
+
+
+def test_known_met_screening_gets_full_credit():
+    person = candidate("M", "General Laborer", [
+        ("Graduated high school", "High school diploma, 2015", LINKEDIN + "m"),
+        ("Lifts heavy objects daily", "Ability to lift heavy objects", LINKEDIN + "m"),
+    ])
+    part = screened(person)
+    assert part["points"] == 30
+    assert "Screening met" in part["detail"]
+
+
+def test_known_unmet_screening_gets_zero():
+    person = candidate("N", "General Laborer", [("Laborer", "General Laborer", LINKEDIN + "n")])
+    person["requirements_not_met"] = [
+        {"requirement": "High school diploma", "evidence": "Currently a high school junior", "source_url": LINKEDIN + "n"},
+    ]
+    part = screened(person)
+    assert part["points"] == 7.5  # diploma 0, lifting unknown 0.5
+    assert "Screening not met: High school diploma or equivalent" in part["detail"]
+
+
+def test_role_screening_list_and_preferred_screening_weight():
+    role = {
+        "role_family": "General Laborer",
+        "screening": ["Drug test"],
+        "preferred": ["Basic computer proficiency"],
+        "technical_skills": ["Power tools"],
+    }
+    person = candidate("P", "General Laborer", [("Uses power tools", "Power tools daily", LINKEDIN + "p")])
+    parts = rank_candidates([person], role, today=TODAY)[0]["score_explanation"]
+    # Drug test (1.0) and computer (0.5) both unknown: half credit either way.
+    assert parts["required_experience"]["points"] == 15
+    # Screening items don't count as missing skills.
+    assert parts["skills"]["points"] == 10

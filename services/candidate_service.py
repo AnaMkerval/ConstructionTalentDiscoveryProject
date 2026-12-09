@@ -32,6 +32,12 @@ class Role(BaseModel):
     source_url: str
 
 
+class UnmetRequirement(BaseModel):
+    requirement: str
+    evidence: str
+    source_url: str
+
+
 class CandidateResult(BaseModel):
     name: str
     professional_identity: str
@@ -43,6 +49,8 @@ class CandidateResult(BaseModel):
     concerns: list[str]
     verified_facts: list[VerifiedFact]
     reasonable_inferences: list[Inference]
+    experience: list[Role]
+    requirements_not_met: list[UnmetRequirement]
     unknowns: list[str]
     sources: list[str]
 
@@ -239,6 +247,13 @@ Return only valid JSON using this format:
           "source_url": ""
         }}
       ],
+      "requirements_not_met": [
+        {{
+          "requirement": "",
+          "evidence": "",
+          "source_url": ""
+        }}
+      ],
       "unknowns": [],
       "sources": []
     }}
@@ -276,8 +291,14 @@ Important rules:
     "Jan 2009", "2015" or "Present"). Leave start or end empty when
     the source gives no date. Never guess dates. Use the URL of the
     source that shows the job.
-17. Return up to {max_candidates} possible candidates, strongest matches first.
-18. Return JSON only.
+17. List a requirement in requirements_not_met only when a source shows
+    the person does NOT meet it (for example, a source says they have
+    no driver's license, or are still in high school). Copy the
+    requirement's wording, quote the evidence and give the source URL.
+    A requirement the sources don't mention is not unmet: list it
+    under unknowns instead.
+18. Return up to {max_candidates} possible candidates, strongest matches first.
+19. Return JSON only.
 """
 
     client = gemini_client(api_key)
@@ -366,6 +387,22 @@ Important rules:
             if isinstance(role, dict)
             and str(role.get("title", "")).strip()
             and normalize_source_url(role.get("source_url", ""))
+            in allowed_source_urls
+        ]
+
+        unmet = candidate.get("requirements_not_met", [])
+        candidate["requirements_not_met"] = [
+            {
+                **item,
+                "source_url": allowed_source_urls[
+                    normalize_source_url(item.get("source_url", ""))
+                ]
+            }
+            for item in (unmet if isinstance(unmet, list) else [])
+            if isinstance(item, dict)
+            and str(item.get("requirement", "")).strip()
+            and str(item.get("evidence", "")).strip()
+            and normalize_source_url(item.get("source_url", ""))
             in allowed_source_urls
         ]
 
@@ -472,6 +509,16 @@ def merge_candidate(existing: dict, duplicate: dict) -> None:
         if key not in known_roles:
             known_roles.add(key)
             existing.setdefault("experience", []).append(role)
+
+    known_unmet = {
+        str(item.get("requirement", "")).strip().lower()
+        for item in existing.get("requirements_not_met", [])
+    }
+    for item in duplicate.get("requirements_not_met", []):
+        key = str(item.get("requirement", "")).strip().lower()
+        if key and key not in known_unmet:
+            known_unmet.add(key)
+            existing.setdefault("requirements_not_met", []).append(item)
 
     if duplicate.get("location_verified") and not existing.get("location_verified"):
         existing["location"] = duplicate.get("location", existing.get("location"))

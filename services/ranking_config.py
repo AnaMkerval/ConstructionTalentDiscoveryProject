@@ -216,6 +216,28 @@ EVIDENCE_DECAY = 0.6
 
 # Credit for a requirement found only in reasonable_inferences.
 INFERENCE_CREDIT = 0.5
+
+# Screening requirements: things a public profile rarely shows and a
+# recruiter confirms on a call (diploma, lifting, teamwork, background
+# check, ...). Graded met / not met / unknown, instead of found / missing:
+# a verified fact showing it is met gets full credit, a source showing it is
+# not met gets 0, and anything else gets SCREENING_UNKNOWN_CREDIT.
+SCREENING_UNKNOWN_CREDIT = 0.5
+# Phrases (normalized) that mark a requirement as screening, for roles
+# analyzed before the role's own "screening" list existed, or when the model
+# left a screening item in must_have.
+SCREENING_TERMS = [
+    "high school", "diploma", "ged", "physical", "physically", "lift",
+    "lifting", "stand for", "standing for", "team environment", "team player",
+    "teamwork", "work ethic", "reliable", "reliability", "dependable",
+    "punctual", "attendance", "willing", "willingness", "take direction",
+    "follow instructions", "follow directions", "attitude", "fast paced",
+    "background check", "drug test", "drug screen", "driver s license",
+    "drivers license", "driving record", "transportation", "authorized to work",
+    "work authorization", "eligible to work", "overtime", "weekends",
+    "flexible schedule", "basic computer", "computer proficiency",
+    "communication skills",
+]
 # Credit for a project type the candidate hasn't done when they have done an
 # adjacent one (ADJACENT_SECTORS, or the role's adjacent_project_types).
 ADJACENT_PROJECT_CREDIT = 0.5

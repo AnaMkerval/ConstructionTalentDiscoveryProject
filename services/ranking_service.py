@@ -6,6 +6,8 @@ The match score has six parts (weights in ranking_config.WEIGHTS):
   in the candidate's professional identity (or, for less, a past role).
 - Required experience: years in relevant dated roles against the required
   range, plus each other required criterion found in the evidence.
+  Screening requirements (checked on a call: diploma, lifting, teamwork, ...)
+  score 1 when met, 0 when a source shows they're not, and 0.5 when unknown.
 - Skills and certifications: technical skills and certifications, with
   preferred qualifications counting half.
 - Project type: each project type found in the evidence; work in an adjacent
@@ -656,6 +658,59 @@ def project_type_credit(project_types, role_adjacent, verified_text, inference_t
     return (earned / len(project_types) if project_types else 0.0), found, partly, adjacent
 
 
+SCREENING_TERMS = [normalize(term) for term in config.SCREENING_TERMS]
+
+
+def is_screening(text: str) -> bool:
+    """Whether a requirement is something checked on a call, not in a profile."""
+
+    text = normalize(text)
+    return any(has_phrase(text, term) for term in SCREENING_TERMS)
+
+
+def screening_credit(items, verified_text, unmet):
+    """Grade screening requirements: met 1, not met 0, unknown in between.
+
+    items is a list of (text, weight); unmet is the candidate's
+    requirements_not_met. Returns (credits as (credit, weight) pairs, met,
+    unknown, not_met).
+    """
+
+    unmet_requirements = [
+        str(item.get("requirement", ""))
+        for item in unmet
+        if isinstance(item, dict) and str(item.get("requirement", "")).strip()
+    ]
+    credits, met, unknown, not_met = [], [], [], []
+
+    for text, weight in items:
+        if any(
+            requirement_matches(text, other) or requirement_matches(other, text)
+            for other in unmet_requirements
+        ):
+            credits.append((0.0, weight))
+            not_met.append(text)
+        elif requirement_matches(text, verified_text):
+            credits.append((1.0, weight))
+            met.append(text)
+        else:
+            credits.append((config.SCREENING_UNKNOWN_CREDIT, weight))
+            unknown.append(text)
+
+    return credits, met, unknown, not_met
+
+
+def screening_detail(met, unknown, not_met) -> str:
+    parts = []
+    if met:
+        parts.append("Screening met: " + "; ".join(met))
+    if unknown:
+        parts.append("Screening to ask on the call (half credit): " + "; ".join(unknown))
+    if not_met:
+        parts.append("Screening not met: " + "; ".join(not_met))
+    return ". ".join(parts)
+
+
 def checklist_detail(found, partly, count) -> str:
     detail = f"{len(found)} of {count} found in verified facts"
     if found:
@@ -708,9 +763,18 @@ def score_and_rank(
         return bool(stems(title, frozenset(GENERIC_TITLE_WORDS)) & role_title_words)
 
     # Required criteria: a years range, plus every other criterion once.
+    # Screening requirements (checked on a call) are kept apart and graded
+    # met / not met / unknown; preferred ones count half.
     years_range = None
     criteria = []
     criteria_keys = []
+    screening = []
+
+    for text in requirement_values(role_requirements.get("screening", [])):
+        key = criterion_key(text)
+        if key and not is_duplicate(key, criteria_keys):
+            criteria_keys.append(key)
+            screening.append((text, 1.0))
 
     for text in [
         *requirement_values(role_requirements.get("must_have", [])),
@@ -723,7 +787,10 @@ def score_and_rank(
         key = criterion_key(text)
         if key and not is_duplicate(key, criteria_keys):
             criteria_keys.append(key)
-            criteria.append(text)
+            if is_screening(text):
+                screening.append((text, 1.0))
+            else:
+                criteria.append(text)
 
     if years_range is None:
         # Seniority alone only sets a minimum. A maximum counts against a
@@ -744,7 +811,10 @@ def score_and_rank(
             if not key or years_required(text) or is_duplicate(key, criteria_keys):
                 continue
             criteria_keys.append(key)
-            skills.append((text, weight))
+            if is_screening(text):
+                screening.append((text, weight))
+            else:
+                skills.append((text, weight))
 
     project_types = []
     project_keys = []
@@ -862,14 +932,14 @@ def score_and_rank(
         candidate["experience_years"] = None
         matched_experience = []
 
-        if years_range or criteria:
+        if years_range or criteria or screening:
             credits = []
             details = []
 
             if years_range:
                 years, how = candidate_years(candidate, is_relevant_title, today)
                 candidate["experience_years"] = years
-                credits.append(years_credit(years, *years_range))
+                credits.append((years_credit(years, *years_range), 1.0))
                 wanted = describe_range(*years_range)
                 if years is None:
                     details.append(f"Needs {wanted}; no dated experience found")
@@ -881,14 +951,23 @@ def score_and_rank(
                     [(text, 1.0) for text in criteria], verified_text, inference_text
                 )
                 matched_experience = found
-                credits.extend([1.0] * len(found))
-                credits.extend([config.INFERENCE_CREDIT] * len(partly))
-                credits.extend([0.0] * (len(criteria) - len(found) - len(partly)))
+                credits.extend([(1.0, 1.0)] * len(found))
+                credits.extend([(config.INFERENCE_CREDIT, 1.0)] * len(partly))
+                credits.extend([(0.0, 1.0)] * (len(criteria) - len(found) - len(partly)))
                 details.append(checklist_detail(found, partly, len(criteria)))
+
+            if screening:
+                screen_credits, met, unknown, not_met = screening_credit(
+                    screening, verified_text, candidate.get("requirements_not_met") or []
+                )
+                credits.extend(screen_credits)
+                matched_experience = matched_experience + met
+                details.append(screening_detail(met, unknown, not_met))
 
             parts["required_experience"] = part(
                 "required_experience",
-                sum(credits) / len(credits),
+                sum(credit * weight for credit, weight in credits)
+                / sum(weight for _, weight in credits),
                 ". ".join(details)
             )
         else:

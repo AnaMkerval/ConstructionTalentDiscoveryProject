@@ -56,7 +56,10 @@ Results UI (app.py)
 | Location                  |  10 | Distance from the job: 15 mi 10, 40 mi 8, 75 mi 5, 125 mi 2, farther in state 1. Out of state 0. Cities in `services/places.py`; an inferred location gets half credit |
 | Public evidence           |  10 | Distinct sites with verified facts. Company pages, news and licensing boards count more than profiles |
 
-A requirement found only in the model's inferences gets half credit. A part that doesn't apply to
+A requirement found only in the model's inferences gets half credit. **Screening** requirements, which a
+public profile rarely shows and a recruiter checks on a call (diploma, lifting, teamwork, background check,
+driver's license, basic computer skills), are graded differently: met in a verified fact 100%, shown not
+met by a source 0%, unknown 50%. They count in Required experience, not Skills. A part that doesn't apply to
 the role (for example, no project types given) shows as N/A and is left out, and the total is
 rescaled so every search is scored out of 100. Ties go to the candidate with more verified facts,
 then higher confidence. Candidates whose current title matches an exclusion are hidden, and the

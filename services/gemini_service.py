@@ -220,6 +220,7 @@ LIST_FIELDS = [
     "technical_skills",
     "company_types",
     "certifications",
+    "screening",
     "exclusions",
     "evidence_sources",
     "search_terms"
@@ -650,6 +651,7 @@ Return only valid JSON with exactly these fields:
   "technical_skills": [],
   "company_types": [],
   "certifications": [],
+  "screening": [],
   "exclusions": [],
   "evidence_sources": [],
   "search_terms": [],
@@ -661,7 +663,15 @@ Rules:
 1. Identify the main construction role.
 2. Include equivalent titles with similar responsibilities.
 3. Put less equivalent but potentially relevant roles in adjacent_titles.
-4. Put explicit required qualifications in must_have.
+4. Put explicit required qualifications in must_have. Requirements that
+   a public profile can't show and a recruiter checks on a call go in
+   screening instead of must_have, preferred or technical_skills:
+   education such as a high school diploma or GED, physical abilities
+   (lifting, standing, physical labor), teamwork, attitude and work
+   ethic, willingness to learn or take direction, schedule and
+   availability, background checks, drug tests, driver's license,
+   reliable transportation, work authorization and basic computer
+   skills.
 5. Put optional qualifications in preferred.
 6. Keep required_experience and preferred_experience concise.
 7. Extract project types only when the recruiter mentions them.
