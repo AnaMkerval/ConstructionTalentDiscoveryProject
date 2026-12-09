@@ -181,6 +181,44 @@ def test_location_tiers():
     assert hedged["points"] < 10 and "inferred" in hedged["detail"]
 
 
+@pytest.mark.parametrize("location, points", [
+    ("San Diego, CA", 10),
+    ("Chula Vista, CA", 10),          # ~7 miles
+    ("Chula Vista", 10),              # no state: the job's state is assumed
+    ("Otay Mesa, San Diego, CA", 10),
+    ("El Cajon, California", 10),     # ~13 miles
+    ("Escondido, CA", 8),             # ~28 miles
+    ("Oceanside, CA", 8),             # ~36 miles
+    ("Temecula, CA", 5),              # ~54 miles
+    ("Irvine, CA", 2),                # ~77 miles
+    ("Los Angeles, CA", 2),           # ~111 miles
+    ("Sacramento, CA", 1),            # ~470 miles, same state
+    ("Fairyville, CA", 3),            # not in the table: same state, distance unknown
+    ("Inland Empire", 2),             # region measured from Riverside
+    ("San Diego County, California", 10),
+    ("Yuma, AZ", 0),                  # closer than Sacramento, but out of state
+    ("Phoenix, Arizona", 0),
+    ("Nevada", 0),
+])
+def test_location_by_distance(location, points):
+    person = candidate("P", "Concrete Finisher", [("x", "y", LINKEDIN + "p")], location=location)
+    parts = rank_candidates([person], CONCRETE_FINISHER, today=TODAY)[0]["score_explanation"]
+    assert parts["location"]["points"] == points, parts["location"]["detail"]
+
+
+def test_location_detail_gives_miles():
+    person = candidate("P", "Concrete Finisher", [("x", "y", LINKEDIN + "p")], location="Chula Vista, CA")
+    detail = rank_candidates([person], CONCRETE_FINISHER, today=TODAY)[0]["score_explanation"]["location"]["detail"]
+    assert detail == "Chula Vista: about 7 miles from the job"
+
+
+def test_inferred_nearby_location_gets_half():
+    person = candidate("P", "Concrete Finisher", [("x", "y", LINKEDIN + "p")], location="Escondido, CA")
+    person["location_verified"] = False
+    parts = rank_candidates([person], CONCRETE_FINISHER, today=TODAY)[0]["score_explanation"]
+    assert parts["location"]["points"] == 4
+
+
 def test_project_in_search_city_does_not_count_as_location():
     person = candidate(
         "Elsewhere",
@@ -271,7 +309,8 @@ def test_superintendent_search():
     assert "Hospital construction" in top["matched_projects"]
     assert parts["skills"]["points"] == 10
     assert parts["location"]["points"] == 10
-    assert ranked[1]["score_explanation"]["location"]["points"] == 5
+    # Austin is about 180 miles from Dallas: same state, past the last band.
+    assert ranked[1]["score_explanation"]["location"]["points"] == 1
 
 
 def test_public_evidence_counts_sites_not_pages():

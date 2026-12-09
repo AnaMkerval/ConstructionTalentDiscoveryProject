@@ -9,8 +9,8 @@ The match score has six parts (weights in ranking_config.WEIGHTS):
 - Skills and certifications: technical skills and certifications, with
   preferred qualifications counting half.
 - Project type: each project type found in the evidence.
-- Location: same city > same state > elsewhere; an inferred location gets
-  partial credit.
+- Location: by distance from the job (city table in places.py); out of state
+  scores 0, and an inferred location gets partial credit.
 - Public evidence: distinct sites with verified facts; company pages, news
   and licensing boards count for more than a profile.
 
@@ -25,6 +25,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from services import ranking_config as config
+from services import places
 
 
 STOP_WORDS = {
@@ -456,6 +457,43 @@ def parse_place(raw: str) -> tuple[str, str | None]:
     return city, state
 
 
+def distance_credit(miles: float) -> float:
+    for limit, credit in config.DISTANCE_BANDS:
+        if miles <= limit:
+            return credit
+    return config.FAR_IN_STATE_CREDIT
+
+
+def location_credit(place, city, state, search_city, search_state, job_place):
+    """(credit, detail) for a candidate's location against the job's.
+
+    Out of state is always 0. When both cities are in the places table the
+    credit comes from the distance between them; otherwise it falls back to
+    matching the city and state names.
+    """
+
+    found = places.find_city(city, state, prefer_state=search_state) if city else None
+    state = state or (found[1] if found else None)
+
+    if search_state and state and state != search_state:
+        return 0.0, "Out of state"
+
+    if found and job_place:
+        miles = places.miles_between(found[2], job_place[2])
+        where = found[0].title()
+        if found[0] == job_place[0]:
+            return 1.0, f"Same city ({where})"
+        return distance_credit(miles), f"{where}: about {miles:.0f} miles from the job"
+
+    if search_city and has_phrase(place, search_city):
+        return 1.0, "Same city"
+    if search_state and state == search_state:
+        if not search_city:
+            return 1.0, "Same state"
+        return config.SAME_STATE_CREDIT, "Same state, distance unknown"
+    return 0.0, "Outside the search area"
+
+
 def location_is_verified(candidate: dict) -> bool:
     flag = candidate.get("location_verified")
     if isinstance(flag, bool) and not flag:
@@ -626,6 +664,9 @@ def score_and_rank(
     ]
 
     search_city, search_state = parse_place(role_requirements.get("location", ""))
+    job_place = places.find_city(search_city, search_state) if search_city else None
+    if job_place and not search_state:
+        search_state = job_place[1]
 
     # ---- each candidate
 
@@ -782,18 +823,13 @@ def score_and_rank(
             raw_location = str(candidate.get("location") or "")
             city, state = parse_place(raw_location)
             place = normalize(strip_hedges(raw_location))
-            states_agree = not (state and search_state) or state == search_state
 
             if not place:
                 credit, detail = 0.0, "Location unknown"
-            elif search_city and has_phrase(place, search_city) and states_agree:
-                credit, detail = 1.0, "Same city"
-            elif not search_city and search_state and state == search_state:
-                credit, detail = 1.0, "Same state"
-            elif search_state and state == search_state:
-                credit, detail = config.SAME_STATE_CREDIT, "Same state, different city"
             else:
-                credit, detail = 0.0, "Outside the search area"
+                credit, detail = location_credit(
+                    place, city, state, search_city, search_state, job_place
+                )
 
             if credit and not location_is_verified(candidate):
                 credit *= config.UNVERIFIED_LOCATION_CREDIT

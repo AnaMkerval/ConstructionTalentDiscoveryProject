@@ -53,7 +53,7 @@ Results UI (app.py)
 | Required experience       |  30 | Years in relevant dated roles against the required range, plus each other required criterion      |
 | Skills and certifications |  10 | Technical skills and certifications; preferred qualifications count half                          |
 | Project type              |  15 | Each project type found in the evidence (sector synonyms in `services/ranking_config.py`)         |
-| Location                  |  10 | Same city > same state > elsewhere. An inferred location gets half credit                         |
+| Location                  |  10 | Distance from the job: 15 mi 10, 40 mi 8, 75 mi 5, 125 mi 2, farther in state 1. Out of state 0. Cities in `services/places.py`; an inferred location gets half credit |
 | Public evidence           |  10 | Distinct sites with verified facts. Company pages, news and licensing boards count more than profiles |
 
 A requirement found only in the model's inferences gets half credit. A part that doesn't apply to

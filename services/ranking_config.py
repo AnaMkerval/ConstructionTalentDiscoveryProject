@@ -186,8 +186,20 @@ EVIDENCE_DECAY = 0.6
 INFERENCE_CREDIT = 0.5
 # Credit for a location the model marked unverified or inferred.
 UNVERIFIED_LOCATION_CREDIT = 0.5
-# Credit for the same state but a different (or unknown) city.
-SAME_STATE_CREDIT = 0.5
+# Location credit by straight-line miles from the job, when both cities are in
+# places.CITY_COORDINATES: (up to this many miles, credit). Out of state is
+# always 0.
+DISTANCE_BANDS = [
+    (15, 1.0),   # Chula Vista, National City, El Cajon, Otay Mesa from San Diego
+    (40, 0.8),   # Escondido, Oceanside, Carlsbad
+    (75, 0.5),   # Temecula, Murrieta
+    (125, 0.2),  # Irvine, Los Angeles, Riverside
+]
+# Same state, farther than the last band.
+FAR_IN_STATE_CREDIT = 0.1
+# Same state, but the candidate's city isn't in the table, so the distance
+# is unknown.
+SAME_STATE_CREDIT = 0.3
 # Credit for more years than the role's maximum.
 OVER_MAX_YEARS_CREDIT = 0.6
 # Role-match credit by kind of title, and for a title found only in past roles.
