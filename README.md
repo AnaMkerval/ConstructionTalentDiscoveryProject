@@ -262,7 +262,7 @@ This tool collects information about real people from public sources.
 
 | Name | GitHub | Role |
 | ---- | ------ | ---- |
-| AnaMkerval | [@AnaMkerval](https://github.com/AnaMkerval) | Worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback |
+| Ana Mkervalishvili | [@AnaMkerval](https://github.com/AnaMkerval) | Worked on the demo version (role analysis, search and ranking), DuckDuckGo search fallback |
 | Zhongyu Hu | [@Zzznrz](https://github.com/Zzznrz) | Candidate extraction, source validation and pipeline reliability |
 | Jake Recharte | [@JakeRecharte](https://github.com/JakeRecharte) | Front-end design and build (Bright Sky brand restyle), job description upload (PDF/DOCX), saved candidates in Supabase/SQLite, recruiter sign-in (Auth0) and admin page, privacy notice, design doc |
 
