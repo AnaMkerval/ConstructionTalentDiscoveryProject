@@ -1,125 +1,98 @@
-"""Who may use the app, decided from the claims in the sign-in provider's ID token.
+"""Who is signed in, decided from the claims in Auth0's ID token.
 
-Streamlit's st.login verifies the ID token (signature, issuer, audience, nonce)
-and keeps its claims in a signed, HTTP-only cookie. This module decides
-whether those claims belong to an allowed Bright Sky recruiter. The app calls
-it on every rerun, so removing someone from the allowlist takes effect
+Recruiters sign in through Streamlit's st.login with Auth0 (OpenID Connect).
+Streamlit verifies the ID token (signature, issuer, audience, nonce) and keeps
+its claims in a signed, HTTP-only cookie for up to 30 days. This module checks
+that those claims came from our own Auth0 tenant and carry a verified email.
+
+Whether that email may use the app is decided separately, by the recruiters
+table in the database (services/storage.py) and [access].admin_emails in the
+secrets. The app checks both on every rerun, so removing someone takes effect
 immediately, even though their login cookie lasts 30 days.
 
-Rules (see issue #8):
-- Google: email_verified must be true, and the hd (Workspace domain) claim must
-  match [access].google_hosted_domain. This refuses personal Google accounts
-  created with a work address.
-- Microsoft: the token must come from Bright Sky's own tenant
-  ([access].microsoft_tenant_id). Microsoft doesn't verify the email claim, so a
-  token from any other tenant could claim any address ("nOAuth").
-- The email must be on [access].allowed_emails or in [access].allowed_domains.
-  With neither set, nobody gets in.
-- Any other provider is refused.
+Rules:
+- The token's issuer must be the Auth0 tenant in the provider's
+  server_metadata_url. Tokens from anywhere else are refused.
+- email_verified must be true. Anyone can sign up on the Auth0 page with any
+  address; verifying it proves they own the inbox.
+- The token must have a subject (the Auth0 user ID) and an email.
 """
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 
-GOOGLE_ISSUERS = frozenset({"https://accounts.google.com", "accounts.google.com"})
-MICROSOFT_ISSUER_PREFIX = "https://login.microsoftonline.com/"
+DISCOVERY_PATH = "/.well-known/openid-configuration"
 
 
-def _lower_set(values) -> frozenset[str]:
+def normalize_email(email) -> str:
+    return str(email or "").strip().lower()
+
+
+def email_set(values) -> frozenset[str]:
     if isinstance(values, str):
         values = [values]
-    return frozenset(
-        str(value).strip().lower()
-        for value in values or []
-        if str(value).strip()
-    )
+    return frozenset(email for email in (normalize_email(v) for v in values or []) if "@" in email)
 
 
 def _is_true(value) -> bool:
     return value is True or str(value).strip().lower() == "true"
 
 
-@dataclass(frozen=True)
-class AccessPolicy:
-    allowed_emails: frozenset[str] = frozenset()
-    allowed_domains: frozenset[str] = frozenset()
-    google_hosted_domain: str = ""
-    allow_personal_google_accounts: bool = False
-    microsoft_tenant_id: str = ""
+def _normalize_issuer(issuer) -> str:
+    return str(issuer or "").strip().rstrip("/").lower()
 
-    @classmethod
-    def from_config(cls, section: Mapping | None) -> "AccessPolicy":
-        section = section or {}
-        return cls(
-            allowed_emails=_lower_set(section.get("allowed_emails")),
-            allowed_domains=_lower_set(
-                domain.lstrip("@") for domain in _lower_set(section.get("allowed_domains"))
-            ),
-            google_hosted_domain=str(section.get("google_hosted_domain") or "").strip().lower(),
-            allow_personal_google_accounts=_is_true(section.get("allow_personal_google_accounts")),
-            microsoft_tenant_id=str(section.get("microsoft_tenant_id") or "").strip().lower(),
-        )
+
+def issuer_from_metadata_url(url) -> str:
+    """https://x.us.auth0.com/.well-known/openid-configuration -> https://x.us.auth0.com"""
+
+    url = str(url or "").strip()
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc or not parsed.path.endswith(DISCOVERY_PATH):
+        return ""
+    return _normalize_issuer(url[: -len(DISCOVERY_PATH)])
 
 
 @dataclass(frozen=True)
-class AccessDecision:
-    allowed: bool
+class Identity:
+    ok: bool
     email: str = ""
     issuer: str = ""
     subject: str = ""
+    # Set when the only problem is an unverified email: the person can fix it.
+    needs_verification: bool = False
     # For server logs, not shown to the user.
     reason: str = ""
 
 
-def _deny(reason, email="", issuer="", subject="") -> AccessDecision:
-    return AccessDecision(False, email, issuer, subject, reason)
-
-
-def check_access(claims: Mapping, policy: AccessPolicy) -> AccessDecision:
+def check_identity(claims: Mapping, expected_issuers) -> Identity:
+    """expected_issuers: the Auth0 tenant URL(s) tokens may come from."""
 
     issuer = str(claims.get("iss") or "").strip()
+    email = normalize_email(claims.get("email"))
+    subject = str(claims.get("sub") or "").strip()
 
-    if issuer in GOOGLE_ISSUERS:
-        email = str(claims.get("email") or "").strip().lower()
-        subject = str(claims.get("sub") or "").strip()
+    def refuse(reason, **extra):
+        return Identity(False, email, issuer, subject, reason=reason, **extra)
 
-        if not _is_true(claims.get("email_verified")):
-            return _deny("google: email not verified", email, issuer, subject)
+    if isinstance(expected_issuers, str):
+        expected_issuers = [expected_issuers]
+    expected = {_normalize_issuer(i) for i in expected_issuers or []} - {""}
 
-        if policy.google_hosted_domain:
-            if str(claims.get("hd") or "").strip().lower() != policy.google_hosted_domain:
-                return _deny("google: wrong or missing hosted domain (hd)", email, issuer, subject)
-        elif not policy.allow_personal_google_accounts:
-            return _deny("google: google_hosted_domain is not configured", email, issuer, subject)
+    if not expected:
+        return refuse("auth0 issuer is not configured")
 
-    elif issuer.lower().startswith(MICROSOFT_ISSUER_PREFIX):
-        email = str(claims.get("email") or claims.get("preferred_username") or "").strip().lower()
-        # oid is the user's ID across the whole tenant; sub is per app.
-        subject = str(claims.get("oid") or claims.get("sub") or "").strip()
-        tenant = policy.microsoft_tenant_id
-
-        if not tenant:
-            return _deny("microsoft: microsoft_tenant_id is not configured", email, issuer, subject)
-
-        expected_issuer = f"{MICROSOFT_ISSUER_PREFIX}{tenant}/v2.0"
-        if issuer.lower() != expected_issuer or str(claims.get("tid") or "").strip().lower() != tenant:
-            return _deny("microsoft: token from another tenant", email, issuer, subject)
-
-    else:
-        return _deny(f"unsupported issuer {issuer!r}", issuer=issuer)
+    if _normalize_issuer(issuer) not in expected:
+        return refuse(f"token from unexpected issuer {issuer!r}")
 
     if not subject:
-        return _deny("token has no subject", email, issuer)
+        return refuse("token has no subject")
 
     if "@" not in email:
-        return _deny("token has no usable email", email, issuer, subject)
+        return refuse("token has no usable email")
 
-    if not (policy.allowed_emails or policy.allowed_domains):
-        return _deny("no allowlist configured", email, issuer, subject)
+    if not _is_true(claims.get("email_verified")):
+        return refuse("email not verified", needs_verification=True)
 
-    domain = email.rsplit("@", 1)[1]
-    if email not in policy.allowed_emails and domain not in policy.allowed_domains:
-        return _deny("not on the allowlist", email, issuer, subject)
-
-    return AccessDecision(True, email, issuer, subject, "allowed")
+    return Identity(True, email, issuer, subject, reason="verified")

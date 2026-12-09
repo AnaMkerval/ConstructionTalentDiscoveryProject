@@ -17,6 +17,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     ForeignKey,
@@ -88,14 +89,18 @@ feedback = Table(
 )
 
 
-users = Table(
-    "users",
+# Who may use the app. issuer + subject are the Auth0 account that first signed
+# in with the email; NULL until then. (The older "users" table is no longer used.)
+recruiters = Table(
+    "recruiters",
     metadata,
     Column("email", String(320), primary_key=True),
-    Column("issuer", Text, nullable=False),
-    Column("subject", String(255), nullable=False),
-    Column("first_seen_at", DateTime(timezone=True), nullable=False),
-    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("is_admin", Boolean, nullable=False, default=False),
+    Column("added_by", String(320), nullable=False, default=""),
+    Column("added_at", DateTime(timezone=True), nullable=False),
+    Column("issuer", Text),
+    Column("subject", String(255)),
+    Column("last_seen_at", DateTime(timezone=True)),
 )
 
 
@@ -156,47 +161,92 @@ class Storage:
                 for table in metadata.sorted_tables:
                     connection.execute(text(f'ALTER TABLE "{table.name}" ENABLE ROW LEVEL SECURITY'))
 
-    # ------------------------------------------------------------ users
+    # ------------------------------------------------------------ recruiters
+
+    def get_recruiter(self, user_email) -> dict | None:
+        with self.engine.connect() as connection:
+            row = connection.execute(
+                select(recruiters).where(recruiters.c.email == _user(user_email))
+            ).mappings().first()
+        return dict(row) if row else None
+
+    def list_recruiters(self) -> list[dict]:
+        with self.engine.connect() as connection:
+            rows = connection.execute(
+                select(recruiters).order_by(recruiters.c.is_admin.desc(), recruiters.c.email)
+            ).mappings().all()
+        return [dict(row) for row in rows]
+
+    def add_recruiter(self, user_email, *, is_admin: bool = False, added_by: str = "") -> bool:
+        """Allow an email to use the app. False if it's already on the list."""
+
+        user = _user(user_email)
+        if "@" not in user:
+            raise ValueError("An email address is required.")
+
+        with self.engine.begin() as connection:
+            exists = connection.execute(
+                select(recruiters.c.email).where(recruiters.c.email == user)
+            ).first()
+            if exists:
+                return False
+            connection.execute(recruiters.insert().values(
+                email=user, is_admin=bool(is_admin), added_by=_clip(added_by, 320),
+                added_at=_now(),
+            ))
+            return True
+
+    def set_admin(self, user_email, is_admin: bool) -> None:
+        with self.engine.begin() as connection:
+            connection.execute(
+                recruiters.update()
+                .where(recruiters.c.email == _user(user_email))
+                .values(is_admin=bool(is_admin))
+            )
+
+    def remove_recruiter(self, user_email) -> None:
+        """Take away access. Their searches and saved candidates are kept."""
+
+        with self.engine.begin() as connection:
+            connection.execute(delete(recruiters).where(recruiters.c.email == _user(user_email)))
 
     def record_sign_in(self, user_email, *, issuer: str, subject: str) -> bool:
-        """Link an email to the provider account that first signed in with it.
+        """Link a recruiter's email to the Auth0 account that first signs in with it.
 
-        Returns False if a different account (issuer + subject) now presents
-        the same email, for example an account that was deleted and recreated.
-        An administrator can allow it with forget_user().
+        Returns False if the email isn't on the list, or if a different account
+        (issuer + subject) now presents it, for example one deleted and created
+        again in Auth0. An admin can allow that with reset_sign_in().
         """
 
         user = _user(user_email)
         if not issuer or not subject:
             raise ValueError("issuer and subject are required.")
 
-        now = _now()
-
         with self.engine.begin() as connection:
             row = connection.execute(
-                select(users.c.issuer, users.c.subject).where(users.c.email == user)
+                select(recruiters.c.issuer, recruiters.c.subject).where(recruiters.c.email == user)
             ).first()
 
             if row is None:
-                connection.execute(users.insert().values(
-                    email=user, issuer=issuer, subject=subject,
-                    first_seen_at=now, last_seen_at=now,
-                ))
-                return True
+                return False
 
-            if (row.issuer, row.subject) != (issuer, subject):
+            if row.subject is not None and (row.issuer, row.subject) != (issuer, subject):
                 return False
 
             connection.execute(
-                users.update().where(users.c.email == user).values(last_seen_at=now)
+                recruiters.update().where(recruiters.c.email == user)
+                .values(issuer=issuer, subject=subject, last_seen_at=_now())
             )
             return True
 
-    def forget_user(self, user_email) -> None:
-        """Unlink an email from its provider account (admin), keeping their data."""
+    def reset_sign_in(self, user_email) -> None:
+        """Unlink an email from its Auth0 account; the next account to sign in with it is linked."""
 
         with self.engine.begin() as connection:
-            connection.execute(delete(users).where(users.c.email == _user(user_email)))
+            connection.execute(
+                recruiters.update().where(recruiters.c.email == _user(user_email))
+                .values(issuer=None, subject=None)
+            )
 
     # ------------------------------------------------------------ searches
 
